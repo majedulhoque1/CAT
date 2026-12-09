@@ -47,16 +47,20 @@ create table if not exists public.promo_codes (
   issued_to     text not null check (issued_to = lower(issued_to)),
   status        text not null default 'unused' check (status in ('unused','redeemed')),
   booking_ref   text,
+  sent_at       timestamptz,
   created_at    timestamptz not null default now(),
   expires_at    timestamptz not null
 );
+
+comment on column public.promo_codes.sent_at
+  is 'When an admin marked the code as sent by hand (used until automatic email exists). NULL = not marked.';
 
 -- "One code per email, ever" is a database guarantee, not a hope.
 create unique index if not exists promo_codes_issued_to_key
   on public.promo_codes (issued_to);
 
 comment on table public.promo_codes
-  is 'Free Life Audit codes issued by submit-assessment to final-site CAT takers. Service-role writes only; admins read via has_role().';
+  is 'Free Life Audit codes issued by submit-assessment to final-site CAT takers. Service role inserts; admins read, mark sent/used and delete via has_role().';
 
 alter table public.promo_codes enable row level security;
 
@@ -68,8 +72,26 @@ create policy promo_codes_admin_select on public.promo_codes
   for select to authenticated
   using (public.has_role(auth.uid(), 'admin'));
 
--- The policy above only takes effect for a role that can SELECT the table.
+-- Admins (THRIVEabl site admin) may mark a code sent by hand, mark it used for a
+-- booking they approved, or delete it on an erasure request. Nothing else: the
+-- code, its owner and its expiry are never editable from a browser.
+drop policy if exists promo_codes_admin_update on public.promo_codes;
+create policy promo_codes_admin_update on public.promo_codes
+  for update to authenticated
+  using      (public.has_role(auth.uid(), 'admin'))
+  with check (public.has_role(auth.uid(), 'admin'));
+
+drop policy if exists promo_codes_admin_delete on public.promo_codes;
+create policy promo_codes_admin_delete on public.promo_codes
+  for delete to authenticated
+  using (public.has_role(auth.uid(), 'admin'));
+
+-- The policies above only take effect for a role that holds the privilege.
+-- UPDATE is column-scoped, so even an admin session cannot rewrite code,
+-- issued_to or expires_at.
 grant select on table public.promo_codes to authenticated;
+grant update (status, booking_ref, sent_at) on table public.promo_codes to authenticated;
+grant delete on table public.promo_codes to authenticated;
 
 -- ---- 3. check_promo_code: validate a code without leaking row data -----------
 -- Anon-callable on purpose (the booking page checks a code before sign-in), so
