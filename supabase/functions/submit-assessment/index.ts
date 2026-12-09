@@ -28,6 +28,24 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
+// The final THRIVEabl marketing site. Single source of truth for the links we
+// hand back (report + booking) when a submission comes from that site.
+const SITE_ORIGIN = 'https://thriveablfinal.vercel.app'
+
+// Origins that may call this function in addition to the ALLOWED_ORIGINS secret
+// (same pattern as submit-skill-assessment): the live site and its local dev
+// server. Kept in code so a missing secret edit cannot silently break the site.
+const EXTRA_ORIGINS = [SITE_ORIGIN, 'http://127.0.0.1:5178', 'http://localhost:5178']
+
+// Free Life Audit code: CAT- + 6 chars. No 0/O/1/I/L so it can be read aloud
+// or typed from a screenshot without ambiguity.
+const PROMO_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+const PROMO_TTL_MS = 24 * 60 * 60 * 1000
+
+// Words the site's voice never uses. A model reply containing one is discarded
+// and the deterministic fallback is used instead.
+const SITE_BANNED_RE = /game-?changer|unlock(?:ing)? your potential|supercharg|\b10x\b|leverag|seamless/i
+
 type Report = {
   headline: string
   tagline: string
@@ -61,7 +79,16 @@ type SubmitBody = {
   /** Why this run was started. Anything unrecognised falls back to self_serve. */
   intent?: string
   meta?: unknown
+  /** 'thriveabl_site' = the final marketing site. Anything else is the CAT app. */
+  source?: string
+  /** Required boolean for site submissions (self-declared 18+). */
+  isAdult?: boolean
 }
+
+type Promo =
+  | { state: 'new' | 'existing'; code: string; expiresAt: string }
+  | { state: 'used' }
+  | { state: 'under_18' }
 
 type DeliveryContext = {
   submissionId: string
@@ -72,6 +99,9 @@ type DeliveryContext = {
   email: string
   reportUrl: string
   bookingUrl: string
+  /** Final-site submission: neutral copy, Life Audit code instead of a discovery call. */
+  site?: boolean
+  promo?: Promo | null
 }
 
 // ============================================================
@@ -80,7 +110,8 @@ type DeliveryContext = {
 
 function corsHeaders(origin: string): Record<string, string> {
   const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-  const allowOrigin = allowed.length === 0 || allowed.includes(origin) ? (origin || '*') : allowed[0]
+  const trusted = allowed.length === 0 || allowed.includes(origin) || EXTRA_ORIGINS.includes(origin)
+  const allowOrigin = trusted ? (origin || '*') : allowed[0]
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -168,8 +199,10 @@ async function insertSubmission(args: {
   fallback: Report
   consent: boolean
   entryIntent: string
+  /** Only set for final-site submissions; undefined leaves the column defaults alone. */
+  site?: { isAdult: boolean }
 }): Promise<{ publicToken: string } | null> {
-  const { submissionId, submittedAt, fullName, email, ipHash, responses, scores, fallback, consent, entryIntent } = args
+  const { submissionId, submittedAt, fullName, email, ipHash, responses, scores, fallback, consent, entryIntent, site } = args
 
   const row = {
     submission_id: submissionId,
@@ -197,6 +230,9 @@ async function insertSubmission(args: {
     ip_hash: ipHash,
     consent_at: consent ? submittedAt : null,
     entry_intent: entryIntent,
+    // Only site rows carry the new columns, so the CAT app keeps working even
+    // if this function is ever deployed ahead of migration 0020.
+    ...(site ? { source: 'thriveabl_site', is_adult: site.isAdult } : {}),
   }
 
   const res = await sbFetch('/assessment_submissions', {
@@ -265,6 +301,96 @@ async function markDelivery(submissionId: string, patch: Record<string, unknown>
 }
 
 // ============================================================
+// Free Life Audit code (final-site submissions only)
+// ============================================================
+
+function randomPromoCode(): string {
+  // Rejection sampling keeps every alphabet character equally likely.
+  const limit = 256 - (256 % PROMO_ALPHABET.length)
+  let out = ''
+  while (out.length < 6) {
+    const buf = crypto.getRandomValues(new Uint8Array(12))
+    for (const b of buf) {
+      if (b < limit && out.length < 6) out += PROMO_ALPHABET[b % PROMO_ALPHABET.length]
+    }
+  }
+  return `CAT-${out}`
+}
+
+type PromoRow = { code: string; status: string; expires_at: string }
+
+async function readPromoByEmail(email: string): Promise<PromoRow | null> {
+  const res = await sbFetch(
+    `/promo_codes?select=code,status,expires_at&issued_to=eq.${encodeURIComponent(email)}&limit=1`,
+    { method: 'GET' },
+  )
+  if (!res.ok) throw new Error(`promo read failed: ${res.status} ${await res.text().catch(() => '')}`)
+  const rows = await res.json()
+  return Array.isArray(rows) && rows.length ? (rows[0] as PromoRow) : null
+}
+
+function promoFromRow(row: PromoRow): Promo {
+  const live = row.status === 'unused' && new Date(row.expires_at).getTime() > Date.now()
+  return live ? { state: 'existing', code: row.code, expiresAt: row.expires_at } : { state: 'used' }
+}
+
+// One code per email, ever. issued_to is UNIQUE in the database, so two
+// simultaneous submissions resolve to a single winner and the loser re-reads the
+// winner's row. Never throws: any failure becomes promo: null and the report
+// still goes out.
+async function resolvePromo(email: string, submissionId: string, isAdult: boolean): Promise<Promo | null> {
+  if (!isAdult) return { state: 'under_18' }
+  try {
+    const existing = await readPromoByEmail(email)
+    if (existing) return promoFromRow(existing)
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = randomPromoCode()
+      const expiresAt = new Date(Date.now() + PROMO_TTL_MS).toISOString()
+      // on_conflict=issued_to + ignore-duplicates: a lost email race returns an
+      // empty array (re-read below); a code collision surfaces as 409/23505 (retry).
+      const res = await sbFetch('/promo_codes?on_conflict=issued_to', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation,resolution=ignore-duplicates' },
+        body: JSON.stringify({
+          code,
+          service_slug: 'life-audit',
+          source: 'cat',
+          submission_id: submissionId,
+          issued_to: email,
+          status: 'unused',
+          expires_at: expiresAt,
+        }),
+      })
+      if (res.ok) {
+        const rows = await res.json().catch(() => [])
+        if (Array.isArray(rows) && rows.length) {
+          const row = rows[0] as PromoRow
+          return { state: 'new', code: row.code, expiresAt: row.expires_at }
+        }
+        const winner = await readPromoByEmail(email)
+        return winner ? promoFromRow(winner) : null
+      }
+      const detail = await res.text().catch(() => '')
+      if (res.status === 409 && detail.includes('23505')) {
+        // Code collision (retry with a new code) or an email race that surfaced
+        // as a constraint error (the re-read settles it).
+        const winner = await readPromoByEmail(email)
+        if (winner) return promoFromRow(winner)
+        continue
+      }
+      console.error('submit-assessment: promo insert failed', res.status, detail)
+      return null
+    }
+    console.error('submit-assessment: promo code collisions exhausted')
+    return null
+  } catch (err) {
+    console.error('submit-assessment: resolvePromo failed', err instanceof Error ? err.message : String(err))
+    return null
+  }
+}
+
+// ============================================================
 // Abuse gates
 // ============================================================
 
@@ -311,6 +437,37 @@ Rules for keyStrengths: each strength must reference something specific to these
 Return exactly: {"headline":"3-4 word career identity label","tagline":"One evocative sentence","personalitySummary":"2-3 sentences on Big Five","careerInterestSummary":"2-3 sentences on RIASEC","valuesSummary":"1-2 sentences","motivationSummary":"1-2 sentences","integratedInsight":"3-4 sentences synthesising all four dimensions","careerMatches":["role 1","role 2","role 3","role 4","role 5"],"keyStrengths":["strength 1","strength 2","strength 3"],"developmentNote":"1-2 sentences on growth edge"}`
 }
 
+// Final-site variant. Same evidence, different voice: American English, agency
+// first, no identity label, no promises, no hype, no clinical language. The
+// result is framed as one input for the reader's own reflection.
+function buildSitePrompt(scores: Scores): string {
+  const { bf, ri, wv, mv, hollandCode, topValues, topMotivators } = scores
+  const shortlist = deriveCareerMatches(scores, 8) as string[]
+  return `You are a thoughtful career guide writing for a calm, plain-spoken coaching practice. Return ONLY valid JSON, no markdown, no backticks, no preamble.
+Big Five (0-100%): ${Object.entries(bf).map(([k, v]) => `${BF_LABELS[k]}=${pct(v)}%`).join(', ')}
+RIASEC (0-100%): ${Object.entries(ri).map(([k, v]) => `${RI_LABELS[k]}=${pct(v)}%`).join(', ')}
+Top Holland Code: ${hollandCode}
+Work Values (1-5): ${Object.entries(wv).map(([k, v]) => `${k}=${v.toFixed(1)}`).join(', ')}
+Top Values: ${topValues.join(', ')}
+Motivation (1-5): ${Object.entries(mv).map(([k, v]) => `${k}=${v.toFixed(1)}`).join(', ')}
+Top Motivators: ${topMotivators.join(', ')}
+
+Congruence-scored shortlist for THIS profile, best fit first: ${shortlist.join(', ')}.
+
+Voice and rules (all of them apply to every field):
+- Write in American English (organize, prioritize, energized, fulfillment, well-being).
+- Speak to the reader as "you". Put their agency first: describe what the scores may point to and what they can try next, in the spirit of helping them work it out for themselves. Never tell them who they are.
+- A questionnaire result is one input for reflection, never a label, a diagnosis or a verdict. Use tentative wording ("may", "tends to", "you might test") and never an identity label such as "the Analyst" or "a Builder type".
+- Never promise or imply a perfect career, a particular job, or a particular income.
+- No therapy or clinical language (no diagnose, treat, disorder, symptoms, trauma, healing, mental health conditions).
+- Do not use hype words or phrases such as game-changer, unlock your potential, supercharge, 10x, leverage or seamless. Keep it warm, specific and plain.
+- careerMatches: five roles that fit the scores. Draw at least three from the shortlist; you may swap up to two for a more specific or adjacent role only if the scores clearly justify it. No generic filler. The five must be meaningfully different from each other. Present them as roles to explore, not as answers.
+- keyStrengths: each strength must reference something specific to these scores (a named trait level, interest theme, value or driver), not a compliment that would fit anybody.
+- headline: a neutral short title of 2-5 words, such as "Your results at a glance". It must NOT be a personality type, a career identity or a job title.
+
+Return exactly: {"headline":"neutral short title","tagline":"One calm sentence that frames the results as a starting point","personalitySummary":"2-3 sentences on Big Five","careerInterestSummary":"2-3 sentences on RIASEC","valuesSummary":"1-2 sentences","motivationSummary":"1-2 sentences","integratedInsight":"3-4 sentences pulling the four dimensions together and ending with one small thing to try","careerMatches":["role 1","role 2","role 3","role 4","role 5"],"keyStrengths":["strength 1","strength 2","strength 3"],"developmentNote":"1-2 sentences on a growth edge, framed as something to experiment with"}`
+}
+
 // Strict whitelist + length caps — the model's only input is 34 numbers today,
 // but escaping/capping stays load-bearing the moment a free-text question is
 // ever added, and that's exactly when it'd otherwise be forgotten.
@@ -348,7 +505,7 @@ function parseReportJson(raw: string): Report | null {
   return report as Report
 }
 
-async function tryGenerateNarrative(scores: Scores, timeoutMs: number): Promise<Report | null> {
+async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = false): Promise<Report | null> {
   const apiKey = Deno.env.get('OPENROUTER_API_KEY')
   if (!apiKey) return null
   const model = Deno.env.get('OPENROUTER_MODEL') || 'google/gemini-2.0-flash-001'
@@ -361,8 +518,13 @@ async function tryGenerateNarrative(scores: Scores, timeoutMs: number): Promise<
       body: JSON.stringify({
         model,
         messages: [
-          { role: 'system', content: 'You are a senior career psychologist. Respond with a single valid JSON object and nothing else — no markdown, no code fences, no preamble.' },
-          { role: 'user', content: buildPrompt(scores) },
+          {
+            role: 'system',
+            content: site
+              ? 'You are a thoughtful career guide. Respond with a single valid JSON object and nothing else — no markdown, no code fences, no preamble.'
+              : 'You are a senior career psychologist. Respond with a single valid JSON object and nothing else — no markdown, no code fences, no preamble.',
+          },
+          { role: 'user', content: site ? buildSitePrompt(scores) : buildPrompt(scores) },
         ],
         temperature: 0.75,
         response_format: { type: 'json_object' },
@@ -377,7 +539,14 @@ async function tryGenerateNarrative(scores: Scores, timeoutMs: number): Promise<
     const data = await res.json()
     const text = data?.choices?.[0]?.message?.content
     if (!text) return null
-    return parseReportJson(text)
+    const parsed = parseReportJson(text)
+    // Site voice is enforced, not just requested: a reply that slips a banned
+    // word in is dropped and the deterministic fallback is used.
+    if (parsed && site && SITE_BANNED_RE.test(JSON.stringify(parsed))) {
+      console.error('submit-assessment: site narrative rejected (banned wording)')
+      return null
+    }
+    return parsed
   } catch (err) {
     clearTimeout(timer)
     console.error('submit-assessment: OpenRouter request failed', err)
@@ -419,7 +588,7 @@ function buildReportPdfHtml(ctx: DeliveryContext): string {
   ul { margin: 4px 0 0 16px; padding: 0; }
 </style></head>
 <body>
-  <p style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#767676;">thriveABL &mdash; Career Identity Report</p>
+  <p style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#767676;">thriveABL &mdash; ${ctx.site ? 'Career Assessment Results' : 'Career Identity Report'}</p>
   <h1>${escapeHtml(report.headline)}</h1>
   <p class="tagline">${escapeHtml(report.tagline)}</p>
   <p class="holland">HOLLAND CODE ${escapeHtml(scores.hollandCode)}</p>
@@ -444,7 +613,7 @@ function buildReportPdfHtml(ctx: DeliveryContext): string {
   <h2>Integrated Portrait</h2>
   <p>${escapeHtml(report.integratedInsight)}</p>
 
-  <h2>Suggested Career Directions</h2>
+  <h2>${ctx.site ? 'Careers to explore' : 'Suggested Career Directions'}</h2>
   <ul>${report.careerMatches.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>
 
   <h2>Key Strengths</h2>
@@ -453,6 +622,21 @@ function buildReportPdfHtml(ctx: DeliveryContext): string {
   <h2>Growth Edge</h2>
   <p>${escapeHtml(report.developmentNote)}</p>
 </body></html>`
+}
+
+// Final-site email: the free Life Audit code, only when one was issued or is
+// still live. No promise beyond what the code actually does.
+function siteEmailBookingBlock(ctx: DeliveryContext): string {
+  const p = ctx.promo
+  const live = p && (p.state === 'new' || p.state === 'existing') ? p : null
+  const hasCode = !!live
+  const intro = live
+    ? `<p style="font-size:14px;line-height:1.6;margin-top:20px;">Your free Life Audit code is <strong style="font-family:monospace;">${escapeHtml(live.code)}</strong>. It works once, with this email address, until ${escapeHtml(new Date(live.expiresAt).toUTCString())}.</p>`
+    : `<p style="font-size:14px;line-height:1.6;margin-top:20px;">If you would like to talk your results through, you can book a session whenever it suits you.</p>`
+  return `${intro}
+    <p style="margin:16px 0;">
+      <a href="${ctx.bookingUrl}" style="display:inline-block;border:1px solid #0A0A0A;color:#0A0A0A;text-decoration:none;padding:12px 20px;font-size:14px;">${hasCode ? 'Book your free Life Audit' : 'See booking options'}</a>
+    </p>`
 }
 
 function buildReportEmailHtml(ctx: DeliveryContext, hasPdf: boolean): string {
@@ -468,10 +652,10 @@ function buildReportEmailHtml(ctx: DeliveryContext, hasPdf: boolean): string {
       <a href="${reportUrl}" style="display:inline-block;background:#0A0A0A;color:#FFFFFF;text-decoration:none;padding:12px 20px;font-size:14px;">View your full report</a>
     </p>
     ${hasPdf ? '<p style="font-size:13px;color:#3D3D3D;">A PDF copy is attached.</p>' : ''}
-    <p style="font-size:14px;line-height:1.6;margin-top:20px;">Completing the assessment has unlocked priority booking for a free 30-minute Discovery Call.</p>
+    ${ctx.site ? siteEmailBookingBlock(ctx) : `<p style="font-size:14px;line-height:1.6;margin-top:20px;">Completing the assessment has unlocked priority booking for a free 30-minute Discovery Call.</p>
     <p style="margin:16px 0;">
       <a href="${bookingUrl}" style="display:inline-block;border:1px solid #0A0A0A;color:#0A0A0A;text-decoration:none;padding:12px 20px;font-size:14px;">Book your free call</a>
-    </p>
+    </p>`}
   </div>`
 }
 
@@ -531,7 +715,7 @@ async function trySendEmail(
   const body: Record<string, unknown> = {
     from: fromEmail,
     to: [ctx.email],
-    subject: `Your Career Identity Report — ${ctx.report.headline}`,
+    subject: ctx.site ? 'Your career assessment results' : `Your Career Identity Report — ${ctx.report.headline}`,
     html: buildReportEmailHtml(ctx, !!pdfBase64),
   }
   if (coachEmail) body.bcc = [coachEmail]
@@ -606,6 +790,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ ok: false, code: 'invalid_body' }, 400, origin)
   }
 
+  // Final-site submissions must state the 18+ answer as a real boolean: the
+  // server, not the browser, decides whether a code may be issued.
+  const isSite = body.source === 'thriveabl_site'
+  if (isSite && typeof body.isAdult !== 'boolean') {
+    return json({ ok: false, code: 'invalid_body' }, 400, origin)
+  }
+
   const fullName = String(body.fullName ?? '').trim()
   const email = String(body.email ?? '').trim().toLowerCase()
   if (!fullName || fullName.length < 2 || fullName.length > 120) {
@@ -640,6 +831,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // why validation above rejects incomplete payloads before we ever get here.
   const scores = computeScores(body.responses) as Scores
   const fallback = buildFallbackReport(scores) as Report
+  // The site never presents the result as an identity label, so the stored
+  // fallback headline is a neutral title instead of "Hands-On Builder" etc.
+  if (isSite) fallback.headline = 'Your career assessment results'
 
   // Allow-list, not passthrough: the column has a CHECK constraint (0017) and
   // an unrecognised value would fail the insert, losing a completed assessment
@@ -652,24 +846,40 @@ Deno.serve(async (req: Request): Promise<Response> => {
     submissionId, submittedAt, fullName, email, ipHash,
     responses: body.responses, scores, fallback, consent: !!body.consent,
     entryIntent,
+    site: isSite ? { isAdult: body.isAdult === true } : undefined,
   })
   if (!inserted) return json({ ok: false, code: 'persist_failed' }, 500, origin)
 
+  // Site only, and only after the submission is saved: decide the free Life
+  // Audit code. Done before the slow LLM call so a timeout there cannot lose it.
+  // resolvePromo never throws; null means "report still succeeds, no code info".
+  let promo: Promo | null | undefined
+  if (isSite) promo = await resolvePromo(email, submissionId, body.isAdult === true)
+
   const timeoutMs = parseInt(Deno.env.get('LLM_TIMEOUT_MS') ?? '25000', 10)
   const startedAt = Date.now()
-  const ai = await tryGenerateNarrative(scores, timeoutMs)
+  const ai = await tryGenerateNarrative(scores, timeoutMs, isSite)
   if (ai) await updateNarrative(submissionId, ai, Date.now() - startedAt)
 
   const report = ai ?? fallback
   const reportSource = ai ? 'ai' : 'fallback'
 
-  const siteOrigin = Deno.env.get('PUBLIC_SITE_ORIGIN') ?? ''
-  const reportUrl = `${siteOrigin}/r/${inserted.publicToken}`
-  const bookingUrl = `${siteOrigin}/book?r=${inserted.publicToken}`
+  let reportUrl: string
+  let bookingUrl: string
+  if (isSite) {
+    const code = promo && (promo.state === 'new' || promo.state === 'existing') ? promo.code : null
+    reportUrl = `${SITE_ORIGIN}/cat.html?r=${inserted.publicToken}`
+    bookingUrl = code ? `${SITE_ORIGIN}/book.html?code=${encodeURIComponent(code)}` : `${SITE_ORIGIN}/book.html`
+  } else {
+    const siteOrigin = Deno.env.get('PUBLIC_SITE_ORIGIN') ?? ''
+    reportUrl = `${siteOrigin}/r/${inserted.publicToken}`
+    bookingUrl = `${siteOrigin}/book?r=${inserted.publicToken}`
+  }
 
   scheduleBackground(deliver({
     submissionId, publicToken: inserted.publicToken, report, scores,
     name: fullName, email, reportUrl, bookingUrl,
+    site: isSite, promo,
   }))
 
   return json({
@@ -685,5 +895,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       topValues: scores.topValues, topMotivators: scores.topMotivators,
     },
     delivery: { email: 'queued' },
+    // Absent (not null) for CAT-app callers; null only when the code step failed.
+    ...(promo !== undefined ? { promo } : {}),
   }, 200, origin)
 })

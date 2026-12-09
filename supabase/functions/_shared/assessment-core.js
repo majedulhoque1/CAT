@@ -15,10 +15,10 @@ export const SECTIONS = [
       { id: 'O2', text: 'I prefer familiar routines over trying new and different approaches.', factor: 'O', reverse: true },
       { id: 'C1', text: 'I complete tasks thoroughly and consistently meet deadlines.', factor: 'C', reverse: false },
       { id: 'C2', text: 'I often start projects but struggle to see them through to completion.', factor: 'C', reverse: true },
-      { id: 'E1', text: 'I feel energised by spending time in large social gatherings.', factor: 'E', reverse: false },
+      { id: 'E1', text: 'I feel energized by spending time in large social gatherings.', factor: 'E', reverse: false },
       { id: 'E2', text: 'I prefer working independently rather than collaborating with a team.', factor: 'E', reverse: true },
-      { id: 'A1', text: "I genuinely care about others' wellbeing and actively try to help.", factor: 'A', reverse: false },
-      { id: 'A2', text: 'I tend to prioritise my own goals over maintaining group harmony.', factor: 'A', reverse: true },
+      { id: 'A1', text: "I genuinely care about others' well-being and actively try to help.", factor: 'A', reverse: false },
+      { id: 'A2', text: 'I tend to prioritize my own goals over maintaining group harmony.', factor: 'A', reverse: true },
       { id: 'ES1', text: 'I stay calm and composed when dealing with high-pressure situations.', factor: 'ES', reverse: false },
       { id: 'ES2', text: 'I frequently feel anxious or overwhelmed by work-related pressure.', factor: 'ES', reverse: true },
     ],
@@ -35,12 +35,12 @@ export const SECTIONS = [
       { id: 'I2', text: 'I am drawn to scientific reasoning, data analysis, and problem-solving.', type: 'I' },
       { id: 'AA1', text: 'I find deep satisfaction in expressing ideas through creative work.', type: 'A' },
       { id: 'AA2', text: 'I am drawn to roles where I can design, write, or produce original output.', type: 'A' },
-      { id: 'S1', text: 'I get genuine fulfilment from teaching, coaching, or supporting others.', type: 'S' },
+      { id: 'S1', text: 'I get genuine fulfillment from teaching, coaching, or supporting others.', type: 'S' },
       { id: 'S2', text: 'I prefer roles where human interaction and helping people is central.', type: 'S' },
       { id: 'EN1', text: 'I enjoy persuading, leading, and motivating others toward shared goals.', type: 'E' },
-      { id: 'EN2', text: 'I am energised by competitive environments where I can take charge.', type: 'E' },
+      { id: 'EN2', text: 'I am energized by competitive environments where I can take charge.', type: 'E' },
       { id: 'CV1', text: 'I prefer structured work with clear procedures and defined expectations.', type: 'C' },
-      { id: 'CV2', text: 'I find satisfaction in organising data, systems, or detailed information.', type: 'C' },
+      { id: 'CV2', text: 'I find satisfaction in organizing data, systems, or detailed information.', type: 'C' },
     ],
   },
   {
@@ -212,11 +212,11 @@ export const CAREER_LIBRARY = [
 
   // --- Social-led ---
   { title: 'Teacher / educator', riasec: ['S', 'A', 'C'], traits: { A: 0.9, E: 0.6, ES: 0.5 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Teamwork'] },
-  { title: 'Counsellor / therapist', riasec: ['S', 'I', 'A'], traits: { A: 1, ES: 0.8 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Mastery'] },
+  { title: 'Counselor / therapist', riasec: ['S', 'I', 'A'], traits: { A: 1, ES: 0.8 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Mastery'] },
   { title: 'Learning and development specialist', riasec: ['S', 'E', 'A'], traits: { A: 0.7, E: 0.7 }, values: ['Relationships', 'Achievement'], drivers: ['Purpose', 'Teamwork'] },
   { title: 'People operations partner', riasec: ['S', 'E', 'C'], traits: { A: 0.8, C: 0.7, ES: 0.6 }, values: ['Relationships', 'Support'], drivers: ['Teamwork', 'Purpose'] },
   { title: 'Nurse / allied health practitioner', riasec: ['S', 'R', 'I'], traits: { A: 0.9, C: 0.8, ES: 0.7 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Teamwork'] },
-  { title: 'Community / NGO programme officer', riasec: ['S', 'E', 'C'], traits: { A: 0.9, O: 0.5 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Teamwork'] },
+  { title: 'Community / NGO program officer', riasec: ['S', 'E', 'C'], traits: { A: 0.9, O: 0.5 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Teamwork'] },
   { title: 'Customer success manager', riasec: ['S', 'E', 'C'], traits: { A: 0.8, E: 0.8, ES: 0.6 }, values: ['Relationships', 'Recognition'], drivers: ['Teamwork', 'Advancement'] },
   { title: 'Social worker / case manager', riasec: ['S', 'I', 'C'], traits: { A: 1, ES: 0.8 }, values: ['Relationships', 'Support'], drivers: ['Purpose', 'Teamwork'] },
 
@@ -365,8 +365,8 @@ export function deriveKeyStrengths(scores) {
 
 // 36 identity labels off the top two interest themes, so the headline carries
 // information instead of repeating one of six words.
-const HEADLINE_NOUN = { R: 'Builder', I: 'Analyst', A: 'Originator', S: 'Connector', E: 'Driver', C: 'Organiser' }
-const HEADLINE_MODIFIER = { R: 'Hands-On', I: 'Evidence-Led', A: 'Inventive', S: 'People-Centred', E: 'Commercially Minded', C: 'Structured' }
+const HEADLINE_NOUN = { R: 'Builder', I: 'Analyst', A: 'Originator', S: 'Connector', E: 'Driver', C: 'Organizer' }
+const HEADLINE_MODIFIER = { R: 'Hands-On', I: 'Evidence-Led', A: 'Inventive', S: 'People-Centered', E: 'Commercially Minded', C: 'Structured' }
 
 export function deriveHeadline(hollandCode) {
   const noun = HEADLINE_NOUN[hollandCode?.[0]]
@@ -386,7 +386,7 @@ export function buildFallbackReport(scores) {
   return {
     headline: deriveHeadline(hollandCode),
     tagline: `A ${interests[0]?.toLowerCase() || 'balanced'} pattern, strongest where ${(topValues[0] || 'achievement').toLowerCase()} and ${(topMotivators[0] || 'mastery').toLowerCase()} are built into the work.`,
-    personalitySummary: `Your personality pattern is led by ${traits.join(' and ')}. That suggests a work style shaped by how you think, organise yourself, and respond to people or pressure.`,
+    personalitySummary: `Your personality pattern is led by ${traits.join(' and ')}. That suggests a work style shaped by how you think, organize yourself, and respond to people or pressure.`,
     careerInterestSummary: `Your strongest interest themes are ${interests.join(', ')}. You are likely to engage most in work that lets those preferences overlap in real tasks.`,
     valuesSummary: `Your strongest work values are ${topValues.join(', ')}. Those conditions are likely to matter a lot for your long-term satisfaction.`,
     motivationSummary: `Your strongest motivators are ${topMotivators.join(' and ')}. Work becomes easier to sustain when those drivers are built into the environment.`,

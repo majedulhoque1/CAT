@@ -1,0 +1,6 @@
+-- Rollback for 0020. Drops the promo codes table and the two added columns.
+-- Run by hand; never place in supabase/migrations/.
+drop table if exists public.promo_codes;
+alter table public.assessment_submissions drop constraint if exists assessment_submissions_source_check;
+alter table public.assessment_submissions drop column if exists is_adult;
+alter table public.assessment_submissions drop column if exists source;
