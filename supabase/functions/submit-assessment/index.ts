@@ -85,10 +85,26 @@ type SubmitBody = {
   isAdult?: boolean
 }
 
+// Server-side only: carries the code so deliver() can put it in the email.
+// The code is NEVER sent back in the HTTP response (see toPublicPromo): anyone
+// can type a victim's email, so the response must not reveal or burn their code.
 type Promo =
   | { state: 'new' | 'existing'; code: string; expiresAt: string }
   | { state: 'used' }
   | { state: 'under_18' }
+
+// What the browser receives. 'emailed' = a code was issued (or is still live)
+// and has been sent to the address given; the response never contains it.
+type PublicPromo =
+  | { state: 'emailed'; expiresAt: string }
+  | { state: 'used' }
+  | { state: 'under_18' }
+
+function toPublicPromo(p: Promo | null): PublicPromo | null {
+  if (!p) return null
+  if (p.state === 'new' || p.state === 'existing') return { state: 'emailed', expiresAt: p.expiresAt }
+  return { state: p.state }
+}
 
 type DeliveryContext = {
   submissionId: string
@@ -317,6 +333,17 @@ function randomPromoCode(): string {
   return `CAT-${out}`
 }
 
+// Postgres error code only (e.g. 23505). Error bodies can echo the email, so
+// they are never logged.
+async function pgErrorCode(res: Response): Promise<string> {
+  try {
+    const parsed = JSON.parse(await res.text())
+    return typeof parsed?.code === 'string' ? parsed.code : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 type PromoRow = { code: string; status: string; expires_at: string }
 
 async function readPromoByEmail(email: string): Promise<PromoRow | null> {
@@ -324,7 +351,7 @@ async function readPromoByEmail(email: string): Promise<PromoRow | null> {
     `/promo_codes?select=code,status,expires_at&issued_to=eq.${encodeURIComponent(email)}&limit=1`,
     { method: 'GET' },
   )
-  if (!res.ok) throw new Error(`promo read failed: ${res.status} ${await res.text().catch(() => '')}`)
+  if (!res.ok) throw new Error(`promo read failed: HTTP ${res.status} pg=${await pgErrorCode(res)}`)
   const rows = await res.json()
   return Array.isArray(rows) && rows.length ? (rows[0] as PromoRow) : null
 }
@@ -371,15 +398,15 @@ async function resolvePromo(email: string, submissionId: string, isAdult: boolea
         const winner = await readPromoByEmail(email)
         return winner ? promoFromRow(winner) : null
       }
-      const detail = await res.text().catch(() => '')
-      if (res.status === 409 && detail.includes('23505')) {
+      const pg = await pgErrorCode(res)
+      if (res.status === 409 && pg === '23505') {
         // Code collision (retry with a new code) or an email race that surfaced
         // as a constraint error (the re-read settles it).
         const winner = await readPromoByEmail(email)
         if (winner) return promoFromRow(winner)
         continue
       }
-      console.error('submit-assessment: promo insert failed', res.status, detail)
+      console.error('submit-assessment: promo insert failed', `HTTP ${res.status} pg=${pg}`)
       return null
     }
     console.error('submit-assessment: promo code collisions exhausted')
@@ -867,9 +894,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let reportUrl: string
   let bookingUrl: string
   if (isSite) {
-    const code = promo && (promo.state === 'new' || promo.state === 'existing') ? promo.code : null
+    // No code in any URL we return: the code travels by email only.
     reportUrl = `${SITE_ORIGIN}/cat.html?r=${inserted.publicToken}`
-    bookingUrl = code ? `${SITE_ORIGIN}/book.html?code=${encodeURIComponent(code)}` : `${SITE_ORIGIN}/book.html`
+    bookingUrl = `${SITE_ORIGIN}/book.html`
   } else {
     const siteOrigin = Deno.env.get('PUBLIC_SITE_ORIGIN') ?? ''
     reportUrl = `${siteOrigin}/r/${inserted.publicToken}`
@@ -896,6 +923,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     },
     delivery: { email: 'queued' },
     // Absent (not null) for CAT-app callers; null only when the code step failed.
-    ...(promo !== undefined ? { promo } : {}),
+    ...(promo !== undefined ? { promo: toPublicPromo(promo) } : {}),
   }, 200, origin)
 })
