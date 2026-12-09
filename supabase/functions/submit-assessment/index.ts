@@ -492,7 +492,15 @@ Voice and rules (all of them apply to every field):
 - keyStrengths: each strength must reference something specific to these scores (a named trait level, interest theme, value or driver), not a compliment that would fit anybody.
 - headline: a neutral short title of 2-5 words, such as "Your results at a glance". It must NOT be a personality type, a career identity or a job title.
 
-Return exactly: {"headline":"neutral short title","tagline":"One calm sentence that frames the results as a starting point","personalitySummary":"2-3 sentences on Big Five","careerInterestSummary":"2-3 sentences on RIASEC","valuesSummary":"1-2 sentences","motivationSummary":"1-2 sentences","integratedInsight":"3-4 sentences pulling the four dimensions together and ending with one small thing to try","careerMatches":["role 1","role 2","role 3","role 4","role 5"],"keyStrengths":["strength 1","strength 2","strength 3"],"developmentNote":"1-2 sentences on a growth edge, framed as something to experiment with"}`
+Depth (this is a detailed report, not a teaser):
+- Ground every summary in the actual numbers. Name the specific scores and their level (Low = under 35%, Average = 35-65%, High = over 65%; for values and motivators, the 1-5 averages), and explain what that level may mean day to day at study or work.
+- Explain how the scores combine (for example a High trait alongside a particular interest theme), not just each score on its own.
+- If scores are close together or flat, say so plainly and explain what a balanced profile may mean (flexibility, and a need to test settings in real life). Never invent contrasts the numbers do not show.
+- The integrated insight connects all four parts, names the main pattern and the main open question, and ends with one small, concrete thing the reader could try this week.
+- careerMatches may add a short example in brackets when a role is broad, e.g. "Skilled trades technician (e.g. electrician)".
+- keyStrengths: three or four short phrases (under 12 words each).
+
+Return exactly: {"headline":"neutral short title","tagline":"One tentative sentence in the second person about what the overall pattern may point to, e.g. 'You may do your best work where…'; never a type or label","personalitySummary":"3-4 sentences on the Big Five, citing scores and levels","careerInterestSummary":"3-4 sentences on RIASEC and the Holland code, citing scores","valuesSummary":"2-3 sentences on the top work values and what they may mean for choosing a workplace","motivationSummary":"2-3 sentences on the top motivators and what keeps the reader going","integratedInsight":"4-6 sentences pulling the four parts together and ending with one small thing to try this week","careerMatches":["role 1","role 2","role 3","role 4","role 5"],"keyStrengths":["strength 1","strength 2","strength 3"],"developmentNote":"2-3 sentences on a growth edge, framed as an experiment to try"}`
 }
 
 // Strict whitelist + length caps — the model's only input is 34 numbers today,
@@ -522,12 +530,12 @@ function parseReportJson(raw: string): Report | null {
   for (const key of textKeys) {
     const value = parsed[key]
     if (typeof value !== 'string' || !value.trim()) return null
-    report[key] = value.slice(0, key === 'headline' ? 80 : 800) as never
+    report[key] = value.slice(0, key === 'headline' ? 80 : 1600) as never // room for the site's detailed (4-6 sentence) fields
   }
   for (const key of ['careerMatches', 'keyStrengths'] as const) {
     const value = parsed[key]
     if (!Array.isArray(value) || value.length === 0) return null
-    report[key] = value.slice(0, 8).map((v) => String(v).slice(0, 120)) as never
+    report[key] = value.slice(0, 8).map((v) => String(v).slice(0, 140)) as never
   }
   return report as Report
 }
