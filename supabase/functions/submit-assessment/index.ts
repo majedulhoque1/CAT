@@ -298,7 +298,7 @@ async function updateNarrative(submissionId: string, report: Report, latencyMs: 
     development_note: report.developmentNote,
     career_matches: report.careerMatches,
     key_strengths: report.keyStrengths,
-    llm_model: Deno.env.get('OPENROUTER_MODEL') || 'google/gemini-2.0-flash-001',
+    llm_model: Deno.env.get('OPENROUTER_MODEL') || 'anthropic/claude-sonnet-5.5',
     llm_latency_ms: latencyMs,
   }
   const res = await sbFetch(`/assessment_submissions?submission_id=eq.${submissionId}`, {
@@ -543,7 +543,7 @@ function parseReportJson(raw: string): Report | null {
 async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = false): Promise<Report | null> {
   const apiKey = Deno.env.get('OPENROUTER_API_KEY')
   if (!apiKey) return null
-  const model = Deno.env.get('OPENROUTER_MODEL') || 'google/gemini-2.0-flash-001'
+  const model = Deno.env.get('OPENROUTER_MODEL') || 'anthropic/claude-sonnet-5.5'
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
