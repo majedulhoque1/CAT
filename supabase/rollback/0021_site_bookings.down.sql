@@ -10,6 +10,7 @@ drop function if exists public.site_slots_internal(text, date, date, uuid);
 drop table if exists public.site_booking_events;
 drop table if exists public.site_bookings;
 drop function if exists public.site_booking_guard();
+drop function if exists public.site_email_key(text);
 drop table if exists public.site_availability_exceptions;
 drop table if exists public.site_availability_rules;
 drop table if exists public.site_services;

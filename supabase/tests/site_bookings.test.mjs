@@ -151,6 +151,11 @@ r = await book('career-clarity-session', s4, 'rate@example.com'); ok(r.status ==
 r = await book('career-clarity-session', s5, 'rate@example.com'); ok(r.status === 'ok', 'rate 2');
 r = await book('career-clarity-session', s6, 'rate@example.com'); ok(r.status === 'ok', 'rate 3');
 r = await book('career-clarity-session', s7, 'rate@example.com'); ok(r.status === 'rate_limited', '4th request in 24h rate-limited', r);
+r = await book('career-clarity-session', s7, 'Rate+again@example.com'); ok(r.status === 'rate_limited', '+tag alias counts as the same person', r);
+r = await book('career-clarity-session', all[21].s, 'r.a.t.e.x@gmail.com'); ok(r.status === 'ok', 'gmail person 1', r);
+ok((await q(`select site_email_key('R.A.T.E.X+promo@googlemail.com') k`))[0].k === 'ratex@gmail.com', 'gmail dots and +tags fold to one key');
+ok((await book('career-clarity-session', s7, 'a@b.co?bcc=evil@x.com')).field === 'email', 'email with mailto query characters refused');
+ok((await book('career-clarity-session', s7, 'a<script>@b.co')).field === 'email', 'email with markup refused');
 
 // ---- site-wide brake ----
 const nBefore = (await q(`select count(*)::int n from site_bookings where created_at > now() - interval '1 hour'`))[0].n;
@@ -163,6 +168,15 @@ ok(r.status === 'busy', '20 requests in an hour: site-wide brake', r);
 await q(`delete from site_bookings where booking_reference like 'TB-F%'`);
 r = await book('career-clarity-session', s7, 'fresh@example.com');
 ok(r.status === 'ok', 'brake releases when the hour has fewer requests', r);
+
+// ---- pending cap ----
+await q(`insert into site_bookings (booking_reference, service_slug, starts_at, ends_at, blocked, status, full_name, email, created_at)
+  select 'TB-P' || lpad(g::text, 5, '0'), 'life-audit', now() + make_interval(days => 300 + g), now() + make_interval(days => 300 + g, mins => 60),
+         tstzrange(now() + make_interval(days => 300 + g), now() + make_interval(days => 300 + g, mins => 75)), 'pending_approval', 'Filler', 'pend' || g || '@example.com', now() - interval '2 hours'
+  from generate_series(1, 40) g`);
+r = await book('career-clarity-session', all[24].s, 'pendcap@example.com');
+ok(r.status === 'busy', '40 unreviewed future requests: busy', r);
+await q(`delete from site_bookings where booking_reference like 'TB-P%'`);
 
 // ---- exclusion constraint as the last guard ----
 const ex = await throws(`insert into site_bookings (booking_reference, service_slug, starts_at, ends_at, blocked, full_name, email)
@@ -198,7 +212,7 @@ ok(/permission denied/.test(col || ''), 'admin cannot edit time directly (RPC on
 const em = await asUser(ADMIN, () => throws(`update site_bookings set email = 'x@y.z' where id = $1`, [ref1.id]));
 ok(/permission denied/.test(em || ''), 'admin cannot edit contact details', em);
 const ev = await asUser(ADMIN, () => q(`select action, actor::text from site_booking_events where booking_id = $1 order by id`, [ref1.id]));
-ok(ev.length === 2 && ev[1].action === 'status:pending_approval->confirmed' && ev[1].actor === ADMIN, 'status change logged with the admin id', ev);
+ok(ev.length === 3 && ev[2].action === 'notes_edited' && ev[1].action === 'status:pending_approval->confirmed' && ev[1].actor === ADMIN, 'status change logged with the admin id', ev);
 
 const own = await asUser(ADMIN, () => q(`select starts_at::text s from admin_site_slots($1, $2::date, $3::date)`, [ref1.id, today, addDays(today, 40)]));
 ok(own.some(x => x.s === first.s), 'admin reschedule slots include the booking\'s own time');
@@ -216,8 +230,21 @@ r = (await asUser(USER, () => q(`select admin_reschedule_site_booking($1, $2::ti
 ok(r.status === 'forbidden', 'non-admin reschedule forbidden', r);
 await asUser(ADMIN, () => q(`update site_bookings set status = 'cancelled_by_admin', cancellation_reason = 'test' where id = $1`, [ref1.id]));
 ok((await slots('career-clarity-session', today, addDays(today, 40))).some(x => x.s === target), 'cancelled booking frees its slot');
+await asUser(ADMIN, () => q(`update site_bookings set admin_notes = 'called', meeting_url = 'https://meet.example.com/x' where id = $1`, [ref1.id]));
+const ev2 = (await q(`select action from site_booking_events where booking_id = $1 order by id`, [ref1.id])).map(x => x.action);
+ok(ev2.includes('notes_edited') && ev2.includes('meeting_link_set'), 'notes and meeting link edits logged', ev2);
 const del = await asUser(ADMIN, () => q(`delete from site_bookings where id = $1 returning id`, [ref1.id]));
 ok(del.length === 1, 'admin can delete (erasure)');
+const tomb = await q(`select booking_id, action, actor::text from site_booking_events where booking_reference = $1 order by id`, [ref1.booking_reference]);
+ok(tomb.length >= 4 && tomb.every(x => x.booking_id === null) && tomb[tomb.length - 1].action === 'erased' && tomb[tomb.length - 1].actor === ADMIN, 'trail survives erasure, ends with erased by admin', tomb);
+// a signed-in non-admin using the public form is logged as the form, not as an admin
+const nb = await asUser(USER, () => q(`select request_site_booking('career-clarity-session', $1::timestamptz, 'Signed In', 'signedin@example.com', null, 'Asia/Dhaka', 'online', $2::jsonb, true, true, null) r`, [target, intake]));
+ok(nb[0].r.status === 'ok', 'signed-in non-admin can book', nb[0].r);
+ok((await q(`select actor from site_booking_events where booking_reference = $1`, [nb[0].r.booking_reference]))[0].actor === null, 'non-admin actor logged as NULL (booking form)');
+await db.exec(`set role anon`);
+ok(/permission denied/.test(await throws(`select admin_reschedule_site_booking(gen_random_uuid(), now())`) || ''), 'anon cannot execute admin_reschedule_site_booking');
+ok(/permission denied/.test(await throws(`select * from admin_site_slots(gen_random_uuid(), current_date, current_date)`) || ''), 'anon cannot execute admin_site_slots');
+await db.exec(`reset role`);
 
 // ---- rollback ----
 await db.exec(readFileSync(rb, 'utf8'));

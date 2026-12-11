@@ -14,8 +14,9 @@
 --     outside "unavailable" exceptions, after the notice period, inside the advance window).
 --   * A free code is checked AND redeemed in the same transaction as the booking insert, under a
 --     row lock: a code books exactly one free Life Audit.
---   * Online booking is 18+ only, needs consent, and is rate-limited to 3 requests per email per 24h
---     and 20 new requests per hour site-wide (status busy).
+--   * Online booking is 18+ only, needs consent, and is rate-limited to 3 requests per person per 24h
+--     (+tags and Gmail dots folded), 20 new requests per hour site-wide and 40 future unreviewed
+--     requests in total (status busy). Limits are checked under an advisory lock.
 --   * Status changes follow a fixed transition table and are logged in site_booking_events.
 
 -- ---- 1. services (server-side truth for what can be booked and for how long) --------------
@@ -120,8 +121,9 @@ create trigger trg_site_bookings_updated before update on public.site_bookings
 -- ---- 4. status log + transition guard ------------------------------------------------------------
 create table if not exists public.site_booking_events (
   id         bigint generated always as identity primary key,
-  booking_id uuid not null references public.site_bookings(id) on delete cascade,
-  actor      uuid,                 -- auth.uid(); NULL = the public booking form
+  booking_id uuid references public.site_bookings(id) on delete set null,  -- NULL after erasure
+  booking_reference text not null, -- kept after erasure (not PII), so the trail survives a delete
+  actor      uuid,                 -- the admin's auth.uid(); NULL = the public booking form or a server job
   action     text not null,
   created_at timestamptz not null default now()
 );
@@ -135,11 +137,18 @@ set search_path = public
 as $$
 declare
   v_allowed text[];
+  v_actor   uuid := case when public.has_role(auth.uid(), 'admin') then auth.uid() end;
 begin
   if tg_op = 'INSERT' then
-    insert into public.site_booking_events (booking_id, actor, action)
-    values (new.id, auth.uid(), 'created:' || new.status);
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (new.id, new.booking_reference, v_actor, 'created:' || new.status);
     return new;
+  end if;
+
+  if tg_op = 'DELETE' then
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (old.id, old.booking_reference, v_actor, 'erased');
+    return old;
   end if;
 
   if new.status is distinct from old.status then
@@ -153,13 +162,22 @@ begin
       raise exception 'site_bookings: cannot move a booking from % to %', old.status, new.status
         using errcode = 'check_violation';
     end if;
-    insert into public.site_booking_events (booking_id, actor, action)
-    values (new.id, auth.uid(), 'status:' || old.status || '->' || new.status);
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (new.id, new.booking_reference, v_actor, 'status:' || old.status || '->' || new.status);
   end if;
 
   if new.starts_at is distinct from old.starts_at then
-    insert into public.site_booking_events (booking_id, actor, action)
-    values (new.id, auth.uid(), 'rescheduled:' || old.starts_at::text || '->' || new.starts_at::text);
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (new.id, new.booking_reference, v_actor, 'rescheduled:' || old.starts_at::text || '->' || new.starts_at::text);
+  end if;
+
+  if new.admin_notes is distinct from old.admin_notes then
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (new.id, new.booking_reference, v_actor, 'notes_edited');
+  end if;
+  if new.meeting_url is distinct from old.meeting_url then
+    insert into public.site_booking_events (booking_id, booking_reference, actor, action)
+    values (new.id, new.booking_reference, v_actor, 'meeting_link_' || case when new.meeting_url is null then 'removed' else 'set' end);
   end if;
   return new;
 end;
@@ -171,6 +189,24 @@ create trigger trg_site_bookings_guard after insert on public.site_bookings
 drop trigger if exists trg_site_bookings_guard_upd on public.site_bookings;
 create trigger trg_site_bookings_guard_upd before update on public.site_bookings
   for each row execute function public.site_booking_guard();
+drop trigger if exists trg_site_bookings_guard_del on public.site_bookings;
+create trigger trg_site_bookings_guard_del before delete on public.site_bookings
+  for each row execute function public.site_booking_guard();
+
+-- Rate-limit key: one person behind name+tag@ and (Gmail) dotted variants counts once.
+create or replace function public.site_email_key(p_email text)
+returns text
+language sql
+immutable
+set search_path = public
+as $$
+  select case
+    when split_part(e, '@', 2) in ('gmail.com', 'googlemail.com')
+      then replace(split_part(split_part(e, '@', 1), '+', 1), '.', '') || '@gmail.com'
+    else split_part(split_part(e, '@', 1), '+', 1) || '@' || split_part(e, '@', 2)
+  end
+  from (select lower(trim(coalesce(p_email, ''))) as e) x;
+$$;
 
 -- ---- 5. RLS: admins only; the public uses the RPCs below ------------------------------------
 alter table public.site_services                enable row level security;
@@ -304,6 +340,7 @@ end;
 $$;
 
 revoke all on function public.site_slots_internal(text, date, date, uuid) from public, anon, authenticated;
+revoke all on function public.site_booking_guard() from public, anon, authenticated;
 
 -- Public: free times only, no PII.
 create or replace function public.get_site_slots(p_service text, p_from date, p_to date)
@@ -365,7 +402,7 @@ begin
   if char_length(v_name) not between 1 and 120 then
     return jsonb_build_object('status', 'invalid_input', 'field', 'full_name');
   end if;
-  if char_length(v_email) > 254 or v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then
+  if char_length(v_email) > 254 or v_email !~ '^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$' then
     return jsonb_build_object('status', 'invalid_input', 'field', 'email');
   end if;
   if v_phone is not null and char_length(v_phone) > 40 then
@@ -409,14 +446,19 @@ begin
   end if;
   v_end := p_starts_at + make_interval(mins => v_svc.duration_minutes);
 
-  -- 4. rate limit
+  -- 4. limits. One request at a time passes this point, so a parallel burst cannot all
+  --    read a low count (the lock is released when this transaction ends).
+  perform pg_advisory_xact_lock(hashtext('public.request_site_booking'));
   if (select count(*) from public.site_bookings b
-      where b.email = v_email and b.created_at > now() - interval '24 hours') >= 3 then
+      where public.site_email_key(b.email) = public.site_email_key(v_email)
+        and b.created_at > now() - interval '24 hours') >= 3 then
     return jsonb_build_object('status', 'rate_limited');
   end if;
-  -- site-wide brake: a script using many emails cannot fill the calendar (no captcha yet)
+  -- site-wide brakes: a script using many emails cannot fill the calendar (no captcha yet)
   if (select count(*) from public.site_bookings b
-      where b.created_at > now() - interval '1 hour') >= 20 then
+      where b.created_at > now() - interval '1 hour') >= 20
+     or (select count(*) from public.site_bookings b
+         where b.status = 'pending_approval' and b.starts_at > now()) >= 40 then
     return jsonb_build_object('status', 'busy');
   end if;
 
@@ -507,7 +549,7 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_site_slots(uuid, date, date) from public;
+revoke all on function public.admin_site_slots(uuid, date, date) from public, anon;
 grant execute on function public.admin_site_slots(uuid, date, date) to authenticated;
 
 create or replace function public.admin_reschedule_site_booking(p_booking uuid, p_starts_at timestamptz)
@@ -547,7 +589,7 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_reschedule_site_booking(uuid, timestamptz) from public;
+revoke all on function public.admin_reschedule_site_booking(uuid, timestamptz) from public, anon;
 grant execute on function public.admin_reschedule_site_booking(uuid, timestamptz) to authenticated;
 
 comment on table public.site_bookings is
