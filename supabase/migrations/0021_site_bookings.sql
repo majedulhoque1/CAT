@@ -14,7 +14,8 @@
 --     outside "unavailable" exceptions, after the notice period, inside the advance window).
 --   * A free code is checked AND redeemed in the same transaction as the booking insert, under a
 --     row lock: a code books exactly one free Life Audit.
---   * Online booking is 18+ only, needs consent, and is rate-limited to 3 requests per email per 24h.
+--   * Online booking is 18+ only, needs consent, and is rate-limited to 3 requests per email per 24h
+--     and 20 new requests per hour site-wide (status busy).
 --   * Status changes follow a fixed transition table and are logged in site_booking_events.
 
 -- ---- 1. services (server-side truth for what can be booked and for how long) --------------
@@ -412,6 +413,11 @@ begin
   if (select count(*) from public.site_bookings b
       where b.email = v_email and b.created_at > now() - interval '24 hours') >= 3 then
     return jsonb_build_object('status', 'rate_limited');
+  end if;
+  -- site-wide brake: a script using many emails cannot fill the calendar (no captcha yet)
+  if (select count(*) from public.site_bookings b
+      where b.created_at > now() - interval '1 hour') >= 20 then
+    return jsonb_build_object('status', 'busy');
   end if;
 
   -- 5. free code: locked, checked and (below) redeemed in this transaction

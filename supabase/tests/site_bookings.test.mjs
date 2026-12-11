@@ -152,6 +152,18 @@ r = await book('career-clarity-session', s5, 'rate@example.com'); ok(r.status ==
 r = await book('career-clarity-session', s6, 'rate@example.com'); ok(r.status === 'ok', 'rate 3');
 r = await book('career-clarity-session', s7, 'rate@example.com'); ok(r.status === 'rate_limited', '4th request in 24h rate-limited', r);
 
+// ---- site-wide brake ----
+const nBefore = (await q(`select count(*)::int n from site_bookings where created_at > now() - interval '1 hour'`))[0].n;
+await q(`insert into site_bookings (booking_reference, service_slug, starts_at, ends_at, blocked, status, full_name, email)
+  select 'TB-F' || lpad(g::text, 5, '0'), 'life-audit', now() + make_interval(days => 200 + g), now() + make_interval(days => 200 + g, mins => 60),
+         tstzrange(now() + make_interval(days => 200 + g), now() + make_interval(days => 200 + g, mins => 75)), 'pending_approval', 'Filler', 'filler' || g || '@example.com'
+  from generate_series(1, $1::int) g`, [20 - nBefore]);
+r = await book('career-clarity-session', s7, 'fresh@example.com');
+ok(r.status === 'busy', '20 requests in an hour: site-wide brake', r);
+await q(`delete from site_bookings where booking_reference like 'TB-F%'`);
+r = await book('career-clarity-session', s7, 'fresh@example.com');
+ok(r.status === 'ok', 'brake releases when the hour has fewer requests', r);
+
 // ---- exclusion constraint as the last guard ----
 const ex = await throws(`insert into site_bookings (booking_reference, service_slug, starts_at, ends_at, blocked, full_name, email)
   values ('TB-RACE01', 'life-audit', $1::timestamptz, $1::timestamptz + interval '60 minutes', tstzrange($1::timestamptz, $1::timestamptz + interval '75 minutes'), 'Race', 'race@example.com')`, [plus30]);
