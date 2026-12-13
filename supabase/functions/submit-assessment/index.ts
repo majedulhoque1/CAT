@@ -24,6 +24,11 @@ import {
   pct,
 } from '../_shared/assessment-core.js'
 
+// The label tables are typed with fixed keys; the prompts look them up by the
+// string keys of a scores object, so give them a string-keyed view.
+const BF_LABEL_BY_KEY: Record<string, string> = BF_LABELS
+const RI_LABEL_BY_KEY: Record<string, string> = RI_LABELS
+
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
@@ -470,8 +475,8 @@ function buildPrompt(scores: Scores): string {
   // every profile, which is the exact failure the deterministic engine fixes.
   const shortlist = deriveCareerMatches(scores, 8) as string[]
   return `You are a senior career psychologist. Return ONLY valid JSON, no markdown, no backticks, no preamble.
-Big Five (0-100%): ${Object.entries(bf).map(([k, v]) => `${BF_LABELS[k]}=${pct(v)}%`).join(', ')}
-RIASEC (0-100%): ${Object.entries(ri).map(([k, v]) => `${RI_LABELS[k]}=${pct(v)}%`).join(', ')}
+Big Five (0-100%): ${Object.entries(bf).map(([k, v]) => `${BF_LABEL_BY_KEY[k]}=${pct(v)}%`).join(', ')}
+RIASEC (0-100%): ${Object.entries(ri).map(([k, v]) => `${RI_LABEL_BY_KEY[k]}=${pct(v)}%`).join(', ')}
 Top Holland Code: ${hollandCode}
 Work Values (1-5): ${Object.entries(wv).map(([k, v]) => `${k}=${v.toFixed(1)}`).join(', ')}
 Top Values: ${topValues.join(', ')}
@@ -492,8 +497,8 @@ function buildSitePrompt(scores: Scores): string {
   const { bf, ri, wv, mv, hollandCode, topValues, topMotivators } = scores
   const shortlist = deriveCareerMatches(scores, 8) as string[]
   return `You are a thoughtful career guide writing for a calm, plain-spoken coaching practice. Return ONLY valid JSON, no markdown, no backticks, no preamble.
-Big Five (0-100%): ${Object.entries(bf).map(([k, v]) => `${BF_LABELS[k]}=${pct(v)}%`).join(', ')}
-RIASEC (0-100%): ${Object.entries(ri).map(([k, v]) => `${RI_LABELS[k]}=${pct(v)}%`).join(', ')}
+Big Five (0-100%): ${Object.entries(bf).map(([k, v]) => `${BF_LABEL_BY_KEY[k]}=${pct(v)}%`).join(', ')}
+RIASEC (0-100%): ${Object.entries(ri).map(([k, v]) => `${RI_LABEL_BY_KEY[k]}=${pct(v)}%`).join(', ')}
 Top Holland Code: ${hollandCode}
 Work Values (1-5): ${Object.entries(wv).map(([k, v]) => `${k}=${v.toFixed(1)}`).join(', ')}
 Top Values: ${topValues.join(', ')}
@@ -762,7 +767,9 @@ async function uploadPdf(submissionId: string, bytes: Uint8Array): Promise<strin
       'Content-Type': 'application/pdf',
       'x-upsert': 'true',
     },
-    body: bytes,
+    // A Uint8Array over a plain ArrayBuffer is a valid fetch body; the PDF
+    // bytes are typed ArrayBufferLike, so copy into one (a few hundred KB).
+    body: new Uint8Array(bytes),
   })
   if (!res.ok) {
     console.error('submit-assessment: PDF upload failed', await res.text().catch(() => ''))
@@ -877,7 +884,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const validation = validateResponses(body.responses)
   if (!validation.ok) {
-    return json({ ok: false, code: 'incomplete_responses', ...validation }, 422, origin)
+    const { missing, invalid, unknown } = validation
+    return json({ ok: false, code: 'incomplete_responses', missing, invalid, unknown }, 422, origin)
   }
 
   // Abuse gates — with the pre-assessment email gate gone, anyone who finishes
