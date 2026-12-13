@@ -285,8 +285,29 @@ async function insertSubmission(args: {
   return { publicToken: inserted.public_token as string }
 }
 
-async function updateNarrative(submissionId: string, report: Report, latencyMs: number): Promise<void> {
+function usageColumns(usage: LlmUsage | null) {
+  return usage
+    ? { llm_cost_usd: usage.costUsd, llm_prompt_tokens: usage.promptTokens, llm_completion_tokens: usage.completionTokens }
+    : {}
+}
+
+// A billed call whose reply was not used (bad JSON, banned wording): the report
+// stays the fallback, but the cost is still recorded.
+async function recordUsageOnly(submissionId: string, usage: LlmUsage, latencyMs: number): Promise<void> {
+  const res = await sbFetch(`/assessment_submissions?submission_id=eq.${submissionId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      llm_model: Deno.env.get('OPENROUTER_MODEL') || 'anthropic/claude-sonnet-5.5',
+      llm_latency_ms: latencyMs,
+      ...usageColumns(usage),
+    }),
+  })
+  if (!res.ok) console.error('submit-assessment: recordUsageOnly failed', await res.text().catch(() => ''))
+}
+
+async function updateNarrative(submissionId: string, report: Report, latencyMs: number, usage: LlmUsage | null): Promise<void> {
   const patch = {
+    ...usageColumns(usage),
     report_source: 'ai',
     headline: report.headline,
     tagline: report.tagline,
@@ -540,9 +561,21 @@ function parseReportJson(raw: string): Report | null {
   return report as Report
 }
 
-async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = false): Promise<Report | null> {
+// What one OpenRouter call cost. Kept even when the reply is rejected, because
+// the call was still billed.
+type LlmUsage = { costUsd: number | null; promptTokens: number | null; completionTokens: number | null }
+type NarrativeResult = { report: Report | null; usage: LlmUsage | null }
+
+function readUsage(data: unknown): LlmUsage | null {
+  const u = (data as { usage?: Record<string, unknown> } | null)?.usage
+  if (!u || typeof u !== 'object') return null
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  return { costUsd: num(u.cost), promptTokens: num(u.prompt_tokens), completionTokens: num(u.completion_tokens) }
+}
+
+async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = false): Promise<NarrativeResult> {
   const apiKey = Deno.env.get('OPENROUTER_API_KEY')
-  if (!apiKey) return null
+  if (!apiKey) return { report: null, usage: null }
   const model = Deno.env.get('OPENROUTER_MODEL') || 'anthropic/claude-sonnet-5.5'
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -569,23 +602,24 @@ async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = fa
     clearTimeout(timer)
     if (!res.ok) {
       console.error('submit-assessment: OpenRouter returned', res.status, await res.text().catch(() => ''))
-      return null
+      return { report: null, usage: null }
     }
     const data = await res.json()
+    const usage = readUsage(data)
     const text = data?.choices?.[0]?.message?.content
-    if (!text) return null
+    if (!text) return { report: null, usage }
     const parsed = parseReportJson(text)
     // Site voice is enforced, not just requested: a reply that slips a banned
     // word in is dropped and the deterministic fallback is used.
     if (parsed && site && SITE_BANNED_RE.test(JSON.stringify(parsed))) {
       console.error('submit-assessment: site narrative rejected (banned wording)')
-      return null
+      return { report: null, usage }
     }
-    return parsed
+    return { report: parsed, usage }
   } catch (err) {
     clearTimeout(timer)
     console.error('submit-assessment: OpenRouter request failed', err)
-    return null
+    return { report: null, usage: null }
   }
 }
 
@@ -893,8 +927,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const timeoutMs = parseInt(Deno.env.get('LLM_TIMEOUT_MS') ?? '25000', 10)
   const startedAt = Date.now()
-  const ai = await tryGenerateNarrative(scores, timeoutMs, isSite)
-  if (ai) await updateNarrative(submissionId, ai, Date.now() - startedAt)
+  const { report: ai, usage } = await tryGenerateNarrative(scores, timeoutMs, isSite)
+  if (ai) await updateNarrative(submissionId, ai, Date.now() - startedAt, usage)
+  else if (usage) await recordUsageOnly(submissionId, usage, Date.now() - startedAt)
 
   const report = ai ?? fallback
   const reportSource = ai ? 'ai' : 'fallback'
