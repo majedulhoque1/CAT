@@ -6,9 +6,14 @@
 // Fixing the scoring core only changes new submissions; this rescores the rows
 // already in the table from their own stored `responses` jsonb.
 //
-// Only touches rows with report_source = 'fallback'. AI-written narratives are
-// left alone: their prose refers to their own role list, so swapping the list
-// underneath would leave the two contradicting each other.
+// Touches rows whose narrative was machine-generated deterministically:
+//   'fallback' — written by this edge function before the LLM call
+//   'script'   — written by the older Google Apps Script pipeline this codebase
+//                replaced. Those rows carry the same hardcoded five-role list,
+//                so they show the defect too and must be rescored as well.
+// AI-written narratives ('ai') are left alone: their prose refers to their own
+// role list, so swapping the list underneath would leave the two contradicting
+// each other.
 //
 // Usage (PowerShell):
 //   $env:SUPABASE_URL="https://<ref>.supabase.co"
@@ -47,10 +52,12 @@ async function sb(path, init = {}) {
   return res
 }
 
+const RESCORABLE = ['fallback', 'script']
 const select = 'submission_id,report_source,responses,career_matches,headline'
-const rows = await (await sb(`/assessment_submissions?select=${select}&report_source=eq.fallback&order=created_at.asc`)).json()
+const filter = `report_source=in.(${RESCORABLE.join(',')})`
+const rows = await (await sb(`/assessment_submissions?select=${select}&${filter}&order=created_at.asc`)).json()
 
-console.log(`${rows.length} fallback row(s) to consider.\n`)
+console.log(`${rows.length} deterministically-generated row(s) to consider.\n`)
 
 let updated = 0
 let skipped = 0
