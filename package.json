@@ -7,9 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node supabase/functions/_shared/assessment-core.test.mjs && node supabase/functions/_shared/skill-core.test.mjs && node src/lib/recommendCourses.test.mjs && node src/lib/itemStats.test.mjs && node supabase/seed/skill_courses.test.mjs",
+    "test": "node supabase/functions/_shared/assessment-core.test.mjs && node supabase/functions/_shared/webpush.test.mjs && node supabase/functions/_shared/admin-alerts.test.mjs && node supabase/functions/_shared/skill-core.test.mjs && node src/lib/recommendCourses.test.mjs && node src/lib/itemStats.test.mjs && node supabase/seed/skill_courses.test.mjs",
     "preview": "vite preview",
-    "test:db": "node supabase/tests/site_bookings.test.mjs && node supabase/tests/ai_cost.test.mjs && node supabase/tests/inquiries.test.mjs"
+    "test:db": "node supabase/tests/site_bookings.test.mjs && node supabase/tests/ai_cost.test.mjs && node supabase/tests/inquiries.test.mjs && node supabase/tests/admin_push.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
