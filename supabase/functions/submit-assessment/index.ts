@@ -946,8 +946,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let bookingUrl: string
   if (isSite) {
     // No code in any URL we return: the code travels by email only.
-    reportUrl = `${SITE_ORIGIN}/cat.html?r=${inserted.publicToken}`
-    bookingUrl = `${SITE_ORIGIN}/book.html`
+    reportUrl = `${SITE_ORIGIN}/cat?r=${inserted.publicToken}`
+    bookingUrl = `${SITE_ORIGIN}/book`
   } else {
     const siteOrigin = Deno.env.get('PUBLIC_SITE_ORIGIN') ?? ''
     reportUrl = `${siteOrigin}/r/${inserted.publicToken}`
