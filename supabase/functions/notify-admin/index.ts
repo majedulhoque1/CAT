@@ -124,8 +124,9 @@ async function handleRow(kind: string, id: string) {
     return onNewRow(kind, inquiryAlert(row), id)
   }
   if (kind === 'booking') {
-    const row = await one(`site_bookings?select=id,full_name,service_slug,starts_at,promo_code,status&id=eq.${id}`)
+    const row = await one(`site_bookings?select=id,full_name,service_slug,starts_at,promo_code,status,price_amount,currency&id=eq.${id}`)
     if (!row) return { skipped: 'not found' }
+    if (row.status === 'pending_payment') return { skipped: 'hold, not paid yet' }
     const svc = await one(`site_services?select=name&slug=eq.${encodeURIComponent(row.service_slug)}`)
     return onNewRow(kind, bookingAlert(row, svc?.name), id)
   }
@@ -169,7 +170,7 @@ async function sweep() {
   if (nudgeSubs.length) {
     const since = new Date(now.getTime() - 7 * 86400e3).toISOString()
     const before = new Date(now.getTime() - 86400e3).toISOString()
-    const waiting: Row[] = (await db(`site_bookings?select=id,full_name,service_slug,starts_at,created_at&status=in.(pending_approval,reschedule_requested)&created_at=lt.${before}&created_at=gt.${since}&starts_at=gt.${now.toISOString()}`)) ?? []
+    const waiting: Row[] = (await db(`site_bookings?select=id,full_name,service_slug,starts_at,created_at&status=in.(pending_approval,reschedule_requested,payment_review)&created_at=lt.${before}&created_at=gt.${since}&starts_at=gt.${now.toISOString()}`)) ?? []
     if (waiting.length) {
       const done: Row[] = (await db(`admin_push_log?select=ref_id&kind=eq.nudge&ref_id=in.${inList(waiting.map((w) => w.id))}`)) ?? []
       const fresh = waiting.filter((w) => !done.some((d) => d.ref_id === w.id))

@@ -60,12 +60,28 @@ export function inquiryAlert(row) {
   }
 }
 
+/** Money as Samir writes it: ৳1,500 / $25. Amounts are minor units (poisha / cents). */
+export function fmtMoney(amount, currency) {
+  if (!Number.isFinite(Number(amount))) return ''
+  const v = Number(amount) / 100
+  const n = v.toLocaleString('en-US', v % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })
+  return (currency === 'USD' ? '$' : '৳') + n
+}
+
+// A booking row says what Samir has to do: a payment to check (0026: 'payment_review', or money for a
+// lost slot, 'payment_expired'), or a request to approve.
 export function bookingAlert(row, serviceName) {
+  const paid = row.status === 'payment_review' || row.status === 'payment_expired'
   const bits = [serviceName || 'Session', fmtSlot(row.starts_at)].filter(Boolean)
   if (row.promo_code) bits.push('free with code')
+  if (paid) {
+    const money = fmtMoney(row.price_amount, row.currency)
+    if (money) bits.unshift(money)
+    if (row.status === 'payment_expired') bits.push('slot was taken, call them')
+  }
   return {
     kind: 'booking',
-    title: `Booking request from ${nameOf(row.full_name, 'someone')}`,
+    title: paid ? `Payment to check · ${nameOf(row.full_name, 'someone')}` : `Booking request from ${nameOf(row.full_name, 'someone')}`,
     body: bits.join(' · '),
     url: '#/bookings/' + encodeURIComponent(row.id),
     tag: 'booking-' + row.id,

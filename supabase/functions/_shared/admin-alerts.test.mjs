@@ -1,6 +1,6 @@
 // Tests the wording and timing rules of Samir's phone alerts.
 // Run: node supabase/functions/_shared/admin-alerts.test.mjs
-import { prefsOf, wants, emailFailedAlert, isQuiet, dhakaHour, clip, fmtSlot, inquiryAlert, bookingAlert, assessmentAlert, nudgeAlert, digestAlert, pickWin, payloadOf } from './admin-alerts.js'
+import { fmtMoney, prefsOf, wants, emailFailedAlert, isQuiet, dhakaHour, clip, fmtSlot, inquiryAlert, bookingAlert, assessmentAlert, nudgeAlert, digestAlert, pickWin, payloadOf } from './admin-alerts.js'
 
 let pass = 0, fail = 0
 const ok = (c, name, extra) => { if (c) { pass++; console.log('PASS', name) } else { fail++; console.log('FAIL', name, extra === undefined ? '' : JSON.stringify(extra)) } }
@@ -38,6 +38,10 @@ ok(a.title === 'New message from Someone' && a.body === 'Open to read it.', 'mes
 a = bookingAlert({ id: 'b1', full_name: 'Rina Akter', starts_at: '2026-12-18T09:00:00Z', promo_code: 'LIFE-1234' }, 'Life Audit')
 ok(a.title === 'Booking request from Rina Akter' && a.body === 'Life Audit · Fri 18 Dec, 3:00 pm · free with code' && a.url === '#/bookings/b1', 'booking alert', a)
 ok(!bookingAlert({ id: 'b2', full_name: 'X', starts_at: '2026-12-18T09:00:00Z' }, 'Career Clarity Session').body.includes('free'), 'paid booking: no "free with code"')
+a = bookingAlert({ id: 'b3', full_name: 'Rina Akter', starts_at: '2026-12-18T09:00:00Z', status: 'payment_review', price_amount: 150000, currency: 'BDT' }, 'Career Clarity Session')
+ok(a.title === 'Payment to check · Rina Akter' && a.body === '৳1,500 · Career Clarity Session · Fri 18 Dec, 3:00 pm' && a.url === '#/bookings/b3', 'payment alert: amount first', a)
+a = bookingAlert({ id: 'b4', full_name: 'Rina', starts_at: '2026-12-18T09:00:00Z', status: 'payment_expired', price_amount: 2550, currency: 'USD' }, 'Life Audit')
+ok(a.title.startsWith('Payment to check') && a.body.startsWith('$25.50') && a.body.endsWith('slot was taken, call them'), 'payment for a lost slot says so', a)
 a = assessmentAlert({ submission_id: 's1', full_name: 'Tanvir', is_adult: true })
 ok(a.title === 'Tanvir finished the test' && a.url === '#/results/s1', 'test alert', a)
 ok(assessmentAlert({ submission_id: 's2', full_name: 'Kid', is_adult: false }).body.includes('Under 18'), 'under-18 test alert says no code')
