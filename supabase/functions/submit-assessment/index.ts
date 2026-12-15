@@ -23,6 +23,10 @@ import {
   deriveCareerMatches,
   pct,
 } from '../_shared/assessment-core.js'
+import {
+  SITE_ORIGIN, deliver, emailConfigured, sentRecently,
+  type Report, type Scores, type Promo,
+} from '../_shared/report-email.ts'
 
 // The label tables are typed with fixed keys; the prompts look them up by the
 // string keys of a scores object, so give them a string-keyed view.
@@ -33,10 +37,6 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
-// The final THRIVEabl marketing site. Single source of truth for the links we
-// hand back (report + booking) when a submission comes from that site.
-const SITE_ORIGIN = 'https://thriveablfinal.vercel.app'
-
 // Origins that may call this function in addition to the ALLOWED_ORIGINS secret
 // (same pattern as submit-skill-assessment): the live site and its local dev
 // server. Kept in code so a missing secret edit cannot silently break the site.
@@ -45,34 +45,11 @@ const EXTRA_ORIGINS = [SITE_ORIGIN, 'http://127.0.0.1:5178', 'http://localhost:5
 // Free Life Audit code: CAT- + 6 chars. No 0/O/1/I/L so it can be read aloud
 // or typed from a screenshot without ambiguity.
 const PROMO_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
-const PROMO_TTL_MS = 24 * 60 * 60 * 1000
+const PROMO_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days (Majedul, 2026-12-15)
 
 // Words the site's voice never uses. A model reply containing one is discarded
 // and the deterministic fallback is used instead.
 const SITE_BANNED_RE = /game-?changer|unlock(?:ing)? your potential|supercharg|\b10x\b|leverag|seamless/i
-
-type Report = {
-  headline: string
-  tagline: string
-  personalitySummary: string
-  careerInterestSummary: string
-  valuesSummary: string
-  motivationSummary: string
-  integratedInsight: string
-  developmentNote: string
-  careerMatches: string[]
-  keyStrengths: string[]
-}
-
-type Scores = {
-  bf: Record<string, number>
-  ri: Record<string, number>
-  wv: Record<string, number>
-  mv: Record<string, number>
-  hollandCode: string
-  topValues: string[]
-  topMotivators: string[]
-}
 
 type SubmitBody = {
   version?: number
@@ -90,39 +67,22 @@ type SubmitBody = {
   isAdult?: boolean
 }
 
-// Server-side only: carries the code so deliver() can put it in the email.
-// The code is NEVER sent back in the HTTP response (see toPublicPromo): anyone
-// can type a victim's email, so the response must not reveal or burn their code.
-type Promo =
-  | { state: 'new' | 'existing'; code: string; expiresAt: string }
-  | { state: 'used' }
-  | { state: 'under_18' }
-
-// What the browser receives. 'emailed' = a code was issued (or is still live)
-// and has been sent to the address given; the response never contains it.
+// What the browser receives about the free Life Audit code.
+//   issued  = a code was created for this email just now: shown on the page with a
+//             booking link. Only the first time, so typing someone else's email
+//             later never reveals their code (Majedul, 2026-12-15).
+//   emailed = this email already had a live code: it is in their inbox, not shown here.
 type PublicPromo =
+  | { state: 'issued'; code: string; expiresAt: string }
   | { state: 'emailed'; expiresAt: string }
   | { state: 'used' }
   | { state: 'under_18' }
 
 function toPublicPromo(p: Promo | null): PublicPromo | null {
   if (!p) return null
-  if (p.state === 'new' || p.state === 'existing') return { state: 'emailed', expiresAt: p.expiresAt }
+  if (p.state === 'new') return { state: 'issued', code: p.code, expiresAt: p.expiresAt }
+  if (p.state === 'existing') return { state: 'emailed', expiresAt: p.expiresAt }
   return { state: p.state }
-}
-
-type DeliveryContext = {
-  submissionId: string
-  publicToken: string
-  report: Report
-  scores: Scores
-  name: string
-  email: string
-  reportUrl: string
-  bookingUrl: string
-  /** Final-site submission: neutral copy, Life Audit code instead of a discovery call. */
-  site?: boolean
-  promo?: Promo | null
 }
 
 // ============================================================
@@ -157,21 +117,6 @@ async function hashIp(ip: string, salt: string): Promise<string> {
   const data = new TextEncoder().encode(`${salt}:${ip}`)
   const digest = await crypto.subtle.digest('SHA-256', data)
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return btoa(binary)
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(/[&<>"']/g, (c) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string
-  ))
 }
 
 function scheduleBackground(promise: Promise<unknown>): void {
@@ -332,14 +277,6 @@ async function updateNarrative(submissionId: string, report: Report, latencyMs: 
     body: JSON.stringify(patch),
   })
   if (!res.ok) console.error('submit-assessment: updateNarrative failed', await res.text().catch(() => ''))
-}
-
-async function markDelivery(submissionId: string, patch: Record<string, unknown>): Promise<void> {
-  const res = await sbFetch(`/assessment_submissions?submission_id=eq.${submissionId}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  })
-  if (!res.ok) console.error('submit-assessment: markDelivery failed', await res.text().catch(() => ''))
 }
 
 // ============================================================
@@ -629,222 +566,6 @@ async function tryGenerateNarrative(scores: Scores, timeoutMs: number, site = fa
 }
 
 // ============================================================
-// Delivery (background) — PDFShift + Resend, never throws.
-// Two separate templates, deliberately: the PDF targets headless Chrome at
-// A4; the email targets Gmail/Outlook and must carry the full report inline
-// (not just "see attachment"), per the send-invoice precedent.
-// ============================================================
-
-function scoreRows(scores: Record<string, number>, labels: Record<string, string>): string {
-  return Object.entries(scores)
-    .sort((a, b) => b[1] - a[1])
-    .map(([key, value]) => {
-      const percent = pct(value)
-      return `<tr>
-        <td style="padding:4px 0;font-size:13px;">${escapeHtml(labels[key] ?? key)}</td>
-        <td style="padding:4px 0;font-size:13px;font-family:monospace;text-align:right;">${percent}%</td>
-      </tr>`
-    })
-    .join('')
-}
-
-function buildReportPdfHtml(ctx: DeliveryContext): string {
-  const { report, scores, name } = ctx
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><style>
-  @page { size: A4; margin: 24mm 20mm; }
-  body { font-family: Helvetica, Arial, sans-serif; color: #0A0A0A; font-size: 12px; line-height: 1.5; }
-  h1 { font-size: 22px; font-weight: 500; margin-bottom: 4px; }
-  .tagline { font-style: italic; color: #3D3D3D; margin-bottom: 16px; }
-  .holland { font-family: monospace; letter-spacing: 4px; font-size: 16px; margin-bottom: 24px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; border-bottom: 1px solid #0A0A0A; padding-bottom: 4px; margin: 20px 0 8px; }
-  table { width: 100%; border-collapse: collapse; }
-  ul { margin: 4px 0 0 16px; padding: 0; }
-</style></head>
-<body>
-  <p style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#767676;">thriveABL &mdash; ${ctx.site ? 'Career Assessment Results' : 'Career Identity Report'}</p>
-  <h1>${escapeHtml(report.headline)}</h1>
-  <p class="tagline">${escapeHtml(report.tagline)}</p>
-  <p class="holland">HOLLAND CODE ${escapeHtml(scores.hollandCode)}</p>
-  <p>Prepared for ${escapeHtml(name)}.</p>
-
-  <h2>01 &middot; Big Five Personality</h2>
-  <table>${scoreRows(scores.bf, BF_LABELS)}</table>
-  <p>${escapeHtml(report.personalitySummary)}</p>
-
-  <h2>02 &middot; RIASEC Career Interests</h2>
-  <table>${scoreRows(scores.ri, RI_LABELS)}</table>
-  <p>${escapeHtml(report.careerInterestSummary)}</p>
-
-  <h2>Work Values</h2>
-  <ul>${scores.topValues.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>
-  <p>${escapeHtml(report.valuesSummary)}</p>
-
-  <h2>Motivation</h2>
-  <ul>${scores.topMotivators.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>
-  <p>${escapeHtml(report.motivationSummary)}</p>
-
-  <h2>Integrated Portrait</h2>
-  <p>${escapeHtml(report.integratedInsight)}</p>
-
-  <h2>${ctx.site ? 'Careers to explore' : 'Suggested Career Directions'}</h2>
-  <ul>${report.careerMatches.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>
-
-  <h2>Key Strengths</h2>
-  <ul>${report.keyStrengths.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>
-
-  <h2>Growth Edge</h2>
-  <p>${escapeHtml(report.developmentNote)}</p>
-</body></html>`
-}
-
-// Final-site email: the free Life Audit code, only when one was issued or is
-// still live. No promise beyond what the code actually does.
-function siteEmailBookingBlock(ctx: DeliveryContext): string {
-  const p = ctx.promo
-  const live = p && (p.state === 'new' || p.state === 'existing') ? p : null
-  const hasCode = !!live
-  const intro = live
-    ? `<p style="font-size:14px;line-height:1.6;margin-top:20px;">Your free Life Audit code is <strong style="font-family:monospace;">${escapeHtml(live.code)}</strong>. It works once, with this email address, until ${escapeHtml(new Date(live.expiresAt).toUTCString())}.</p>`
-    : `<p style="font-size:14px;line-height:1.6;margin-top:20px;">If you would like to talk your results through, you can book a session whenever it suits you.</p>`
-  return `${intro}
-    <p style="margin:16px 0;">
-      <a href="${ctx.bookingUrl}" style="display:inline-block;border:1px solid #0A0A0A;color:#0A0A0A;text-decoration:none;padding:12px 20px;font-size:14px;">${hasCode ? 'Book your free Life Audit' : 'See booking options'}</a>
-    </p>`
-}
-
-function buildReportEmailHtml(ctx: DeliveryContext, hasPdf: boolean): string {
-  const { report, scores, name, reportUrl, bookingUrl } = ctx
-  return `<div style="font-family:Helvetica,Arial,sans-serif;max-width:560px;margin:0 auto;color:#0A0A0A;">
-    <p style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#767676;">thriveABL</p>
-    <h1 style="font-size:20px;font-weight:500;margin:8px 0 4px;">${escapeHtml(report.headline)}</h1>
-    <p style="font-style:italic;color:#3D3D3D;margin:0 0 16px;">${escapeHtml(report.tagline)}</p>
-    <p style="font-family:monospace;letter-spacing:3px;margin:0 0 20px;">HOLLAND CODE ${escapeHtml(scores.hollandCode)}</p>
-    <p style="font-size:14px;line-height:1.6;">Hi ${escapeHtml(name)}, your career identity report is ready.</p>
-    <p style="font-size:14px;line-height:1.6;">${escapeHtml(report.integratedInsight)}</p>
-    <p style="margin:24px 0;">
-      <a href="${reportUrl}" style="display:inline-block;background:#0A0A0A;color:#FFFFFF;text-decoration:none;padding:12px 20px;font-size:14px;">View your full report</a>
-    </p>
-    ${hasPdf ? '<p style="font-size:13px;color:#3D3D3D;">A PDF copy is attached.</p>' : ''}
-    ${ctx.site ? siteEmailBookingBlock(ctx) : `<p style="font-size:14px;line-height:1.6;margin-top:20px;">Completing the assessment has unlocked priority booking for a free 30-minute Discovery Call.</p>
-    <p style="margin:16px 0;">
-      <a href="${bookingUrl}" style="display:inline-block;border:1px solid #0A0A0A;color:#0A0A0A;text-decoration:none;padding:12px 20px;font-size:14px;">Book your free call</a>
-    </p>`}
-  </div>`
-}
-
-async function tryRenderPdf(html: string): Promise<Uint8Array | null> {
-  const apiKey = Deno.env.get('PDFSHIFT_API_KEY')
-  if (!apiKey) return null
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 30_000)
-  try {
-    const res = await fetch('https://api.pdfshift.io/v3/convert/pdf', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Basic ${btoa(`api:${apiKey}`)}` },
-      body: JSON.stringify({ source: html, format: 'A4' }),
-      signal: controller.signal,
-    })
-    clearTimeout(timer)
-    if (!res.ok) {
-      console.error('submit-assessment: PDFShift returned', res.status, await res.text().catch(() => ''))
-      return null
-    }
-    return new Uint8Array(await res.arrayBuffer())
-  } catch (err) {
-    clearTimeout(timer)
-    console.error('submit-assessment: PDFShift request failed', err)
-    return null
-  }
-}
-
-async function uploadPdf(submissionId: string, bytes: Uint8Array): Promise<string | null> {
-  const path = `${submissionId}.pdf`
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/reports/${path}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
-      'Content-Type': 'application/pdf',
-      'x-upsert': 'true',
-    },
-    // A Uint8Array over a plain ArrayBuffer is a valid fetch body; the PDF
-    // bytes are typed ArrayBufferLike, so copy into one (a few hundred KB).
-    body: new Uint8Array(bytes),
-  })
-  if (!res.ok) {
-    console.error('submit-assessment: PDF upload failed', await res.text().catch(() => ''))
-    return null
-  }
-  return path
-}
-
-async function trySendEmail(
-  ctx: DeliveryContext,
-  pdfBase64: string | null,
-): Promise<{ status: 'sent' | 'failed'; error?: string; resendId?: string }> {
-  const apiKey = Deno.env.get('RESEND_API_KEY')
-  if (!apiKey) return { status: 'failed', error: 'RESEND_API_KEY not set' }
-
-  const fromEmail = Deno.env.get('FROM_EMAIL') || 'thriveABL <onboarding@resend.dev>'
-  const coachEmail = Deno.env.get('COACH_EMAIL')
-
-  const body: Record<string, unknown> = {
-    from: fromEmail,
-    to: [ctx.email],
-    subject: ctx.site ? 'Your career assessment results' : `Your Career Identity Report — ${ctx.report.headline}`,
-    html: buildReportEmailHtml(ctx, !!pdfBase64),
-  }
-  if (coachEmail) body.bcc = [coachEmail]
-  if (pdfBase64) {
-    body.attachments = [{ filename: `thriveABL-Report-${ctx.scores.hollandCode}.pdf`, content: pdfBase64 }]
-  }
-
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(body),
-    })
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '')
-      return { status: 'failed', error: `Resend ${res.status}: ${detail}` }
-    }
-    const data = await res.json().catch(() => null) as { id?: string } | null
-    return { status: 'sent', resendId: data?.id }
-  } catch (err) {
-    return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
-  }
-}
-
-async function deliver(ctx: DeliveryContext): Promise<void> {
-  const pdfBytes = await tryRenderPdf(buildReportPdfHtml(ctx))
-  let pdfBase64: string | null = null
-
-  if (pdfBytes) {
-    const path = await uploadPdf(ctx.submissionId, pdfBytes)
-    if (path) {
-      pdfBase64 = bytesToBase64(pdfBytes)
-      await markDelivery(ctx.submissionId, { pdf_status: 'rendered', pdf_path: path })
-    } else {
-      await markDelivery(ctx.submissionId, { pdf_status: 'failed', pdf_error: 'storage upload failed' })
-    }
-  } else {
-    const configured = !!Deno.env.get('PDFSHIFT_API_KEY')
-    await markDelivery(ctx.submissionId, {
-      pdf_status: configured ? 'failed' : 'skipped',
-      pdf_error: configured ? 'PDFShift render failed' : null,
-    })
-  }
-
-  const emailResult = await trySendEmail(ctx, pdfBase64)
-  if (emailResult.status === 'sent') {
-    await markDelivery(ctx.submissionId, { email_status: 'sent', delivered_at: new Date().toISOString() })
-  } else {
-    await markDelivery(ctx.submissionId, { email_status: 'failed', email_error: emailResult.error })
-  }
-}
-
-// ============================================================
 // Entry point
 // ============================================================
 
@@ -945,7 +666,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let reportUrl: string
   let bookingUrl: string
   if (isSite) {
-    // No code in any URL we return: the code travels by email only.
+    // No code in any URL we return; the page builds its own booking link from promo.code.
     reportUrl = `${SITE_ORIGIN}/cat?r=${inserted.publicToken}`
     bookingUrl = `${SITE_ORIGIN}/book`
   } else {
@@ -954,11 +675,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
     bookingUrl = `${siteOrigin}/book?r=${inserted.publicToken}`
   }
 
+  // Site: 'off' = email not switched on yet, 'recent' = this address already got a
+  // report email in the last 24 hours (shown on screen only), else 'queued'.
+  let emailPlan: 'queued' | 'recent' | 'off' = 'queued'
+  if (isSite) {
+    if (!emailConfigured()) emailPlan = 'off'
+    else if (await sentRecently(email)) emailPlan = 'recent'
+  }
+
   scheduleBackground(deliver({
     submissionId, publicToken: inserted.publicToken, report, scores,
     name: fullName, email, reportUrl, bookingUrl,
     site: isSite, promo,
-  }))
+  }, emailPlan === 'recent' ? { skip: 'recent' } : {}))
 
   return json({
     ok: true,
@@ -972,7 +701,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       bf: scores.bf, ri: scores.ri, hollandCode: scores.hollandCode,
       topValues: scores.topValues, topMotivators: scores.topMotivators,
     },
-    delivery: { email: 'queued' },
+    delivery: { email: emailPlan },
     // Absent (not null) for CAT-app callers; null only when the code step failed.
     ...(promo !== undefined ? { promo: toPublicPromo(promo) } : {}),
   }, 200, origin)

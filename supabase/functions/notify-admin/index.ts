@@ -3,6 +3,7 @@
 // Called two ways:
 //  1. By the database (migration 0024) with the shared secret in x-notify-secret:
 //       {kind:'inquiry'|'booking'|'assessment', id}  a new row arrived: alert every subscribed admin phone
+//       {kind:'email_failed', id}                       a site report email failed (0025): always alerted
 //       {kind:'sweep'}                                 every 15 min (pg_cron): 24 h nudges, morning summary, evening wins
 //     The database sends ids only; this function reads the row itself with the service role.
 //  2. By the admin app with the admin's own JWT: {kind:'ping', endpoint}  "Send me a test".
@@ -11,7 +12,7 @@
 // reports gone (404/410) are deleted. Never throws back to the caller; problems are logged.
 import { importVapid, sendPush } from '../_shared/webpush.js'
 import {
-  prefsOf, PREF_FOR, isQuiet, dhakaHour, inquiryAlert, bookingAlert, assessmentAlert, nudgeAlert, digestAlert,
+  prefsOf, wants, isQuiet, dhakaHour, inquiryAlert, bookingAlert, assessmentAlert, emailFailedAlert, nudgeAlert, digestAlert,
   pickWin, payloadOf, WIN_HOURS,
 } from '../_shared/admin-alerts.js'
 
@@ -99,7 +100,7 @@ async function subscriptions(): Promise<Sub[]> {
 
 // A new row: send now, or hold it for the morning summary.
 async function onNewRow(kind: string, alert: Alert, refId: string) {
-  const subs = (await subscriptions()).filter((s) => prefsOf(s)[PREF_FOR[kind as keyof typeof PREF_FOR]])
+  const subs = (await subscriptions()).filter((s) => wants(s, kind))
   if (!subs.length) return { sent: 0, held: 0 }
   const now = new Date()
   const badge = Number((await stats()).open_now)
@@ -128,8 +129,12 @@ async function handleRow(kind: string, id: string) {
     const svc = await one(`site_services?select=name&slug=eq.${encodeURIComponent(row.service_slug)}`)
     return onNewRow(kind, bookingAlert(row, svc?.name), id)
   }
-  const row = await one(`assessment_submissions?select=submission_id,full_name,is_adult&submission_id=eq.${id}`)
+  const row = await one(`assessment_submissions?select=submission_id,full_name,is_adult,email_status&submission_id=eq.${id}`)
   if (!row) return { skipped: 'not found' }
+  if (kind === 'email_failed') {
+    if (row.email_status !== 'failed') return { skipped: 'no longer failed' }
+    return onNewRow(kind, emailFailedAlert(row), id)
+  }
   return onNewRow('assessment', assessmentAlert(row), id)
 }
 
@@ -247,7 +252,7 @@ Deno.serve(async (req) => {
     const secret = req.headers.get('x-notify-secret') ?? ''
     if (!NOTIFY_SECRET || secret.length !== NOTIFY_SECRET.length || secret !== NOTIFY_SECRET) return json({ ok: false, code: 'forbidden' }, 403, origin)
     if (kind === 'sweep') return json({ ok: true, ...(await sweep()) }, 200, origin)
-    if (kind === 'inquiry' || kind === 'booking' || kind === 'assessment') return json({ ok: true, ...(await handleRow(kind, String(body.id ?? ''))) }, 200, origin)
+    if (kind === 'inquiry' || kind === 'booking' || kind === 'assessment' || kind === 'email_failed') return json({ ok: true, ...(await handleRow(kind, String(body.id ?? ''))) }, 200, origin)
     return json({ ok: false, code: 'unknown_kind' }, 400, origin)
   } catch (err) {
     console.error('notify-admin: failed', kind, describeError(err))

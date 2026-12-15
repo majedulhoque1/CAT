@@ -4,6 +4,10 @@
 
 export const DEFAULT_PREFS = Object.freeze({ messages: true, bookings: true, nudges: true, wins: true, tests: false })
 export const PREF_FOR = { inquiry: 'messages', booking: 'bookings', assessment: 'tests', nudge: 'nudges', win: 'wins' }
+// Kinds every subscribed phone gets, whatever its switches say (quiet hours still apply).
+export const ALWAYS = new Set(['email_failed'])
+/** Does this phone want this kind of alert? */
+export function wants(sub, kind) { return ALWAYS.has(kind) || !!prefsOf(sub)[PREF_FOR[kind]] }
 
 /** @returns {{ messages: boolean, bookings: boolean, nudges: boolean, wins: boolean, tests: boolean } & Record<string, boolean>} */
 export function prefsOf(sub) {
@@ -79,6 +83,18 @@ export function assessmentAlert(row) {
   }
 }
 
+// A report email did not go out: the person was told it is on its way, so Samir should resend it.
+export function emailFailedAlert(row) {
+  const name = nameOf(row.full_name, 'someone')
+  return {
+    kind: 'email_failed',
+    title: `Report email to ${name} failed`,
+    body: 'Their results did not reach their inbox. Open the result to resend it.',
+    url: '#/results/' + encodeURIComponent(row.submission_id),
+    tag: 'email-failed-' + row.submission_id,
+  }
+}
+
 // ---------- still waiting (24 h) ----------
 export function nudgeAlert(bookings, serviceNames) {
   const list = bookings.slice().sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
@@ -110,6 +126,7 @@ export function digestAlert(counts) {
   if (counts.inquiry) parts.push(plural(counts.inquiry, 'message', 'messages'))
   if (counts.booking) parts.push(plural(counts.booking, 'booking request', 'booking requests'))
   if (counts.assessment) parts.push(plural(counts.assessment, 'finished test', 'finished tests'))
+  if (counts.email_failed) parts.push(plural(counts.email_failed, 'report email that failed', 'report emails that failed'))
   if (!parts.length) return null
   const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0]
   return { kind: 'digest', title: 'Good morning ☀️', body: `While you slept: ${list}.`, url: '#/today', tag: 'digest' }

@@ -1,6 +1,6 @@
 // Tests the wording and timing rules of Samir's phone alerts.
 // Run: node supabase/functions/_shared/admin-alerts.test.mjs
-import { prefsOf, isQuiet, dhakaHour, clip, fmtSlot, inquiryAlert, bookingAlert, assessmentAlert, nudgeAlert, digestAlert, pickWin, payloadOf } from './admin-alerts.js'
+import { prefsOf, wants, emailFailedAlert, isQuiet, dhakaHour, clip, fmtSlot, inquiryAlert, bookingAlert, assessmentAlert, nudgeAlert, digestAlert, pickWin, payloadOf } from './admin-alerts.js'
 
 let pass = 0, fail = 0
 const ok = (c, name, extra) => { if (c) { pass++; console.log('PASS', name) } else { fail++; console.log('FAIL', name, extra === undefined ? '' : JSON.stringify(extra)) } }
@@ -78,6 +78,15 @@ ok(pickWin({ ...base, arrived_today: 0, open_now: 0 }, []) === null, 'nothing ar
 const pl = JSON.parse(payloadOf(inquiryAlert({ id: 'abc', name: 'R', message: 'hello there friend', details: {} }), 4))
 ok(pl.t && pl.b && pl.u === '#/inquiries/abc' && pl.g === 'inquiry-abc' && pl.n === 4, 'payload: short keys + badge', pl)
 ok(JSON.parse(payloadOf({ title: 'x', body: 'y', url: '#/', tag: 't' }, NaN)).n === null, 'unknown badge → null')
+
+// report email failed (0025): always alerted, even with every switch off
+const ef = emailFailedAlert({ submission_id: 'sid-1', full_name: 'Rina Akter' })
+ok(ef.kind === 'email_failed' && ef.title === 'Report email to Rina Akter failed' && ef.url === '#/results/sid-1' && ef.tag === 'email-failed-sid-1', 'email-failed alert text + link', ef)
+const allOff = { prefs: { messages: false, bookings: false, nudges: false, wins: false, tests: false } }
+ok(wants(allOff, 'email_failed') && !wants(allOff, 'inquiry') && !wants(allOff, 'win'), 'email_failed ignores the switches; others obey them')
+ok(wants({ prefs: {} }, 'inquiry') && !wants({ prefs: {} }, 'assessment'), 'defaults: messages on, tests off')
+ok(digestAlert({ email_failed: 1 }).body === 'While you slept: 1 report email that failed.', 'digest counts a failed email', digestAlert({ email_failed: 1 }))
+ok(digestAlert({ inquiry: 2, email_failed: 2 }).body === 'While you slept: 2 messages and 2 report emails that failed.', 'digest: messages + failed emails')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)
