@@ -100,7 +100,7 @@ export async function sendPush(vapid, sub, payload, opts = {}) {
     const res = await (opts.fetch ?? fetch)(endpoint, { method: 'POST', headers, body, signal: controller.signal })
     await res.text().catch(() => '')
     return { ok: res.status >= 200 && res.status < 300, status: res.status, gone: res.status === 404 || res.status === 410 }
-  } catch (_err) {
+  } catch {
     return { ok: false, status: 0, gone: false }
   } finally {
     clearTimeout(timer)

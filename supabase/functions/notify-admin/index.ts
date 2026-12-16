@@ -21,7 +21,7 @@ const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const NOTIFY_SECRET = Deno.env.get('NOTIFY_SECRET') ?? ''
 const SITE_ORIGIN = 'https://thriveablfinal.vercel.app'
 // The production site, its Vercel previews, and local testing.
-const ORIGIN_RE = /^(https:\/\/thriveablfinal(-[a-z0-9]+)*(-majedul-hoque-shakils-projects)?\.vercel\.app|http:\/\/(127\.0\.0\.1|localhost):\d+)$/
+const ORIGIN_RE = /^(https:\/\/thriveablfinal(-[a-z0-9]+)*(-majedul-hoque-shakils-projects)?\.vercel\.app)$/
 
 type Row = Record<string, any>
 type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string; prefs: Row; quiet_start: number; quiet_end: number; failures: number }

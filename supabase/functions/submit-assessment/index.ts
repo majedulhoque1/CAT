@@ -39,9 +39,9 @@ const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
 // Origins that may call this function in addition to the ALLOWED_ORIGINS secret
-// (same pattern as submit-skill-assessment): the live site and its local dev
-// server. Kept in code so a missing secret edit cannot silently break the site.
-const EXTRA_ORIGINS = [SITE_ORIGIN, 'http://127.0.0.1:5178', 'http://localhost:5178']
+// (same pattern as submit-skill-assessment): the live site. Local dev origins
+// were removed before launch (2026-12-16). Kept in code so a missing secret edit cannot silently break the site.
+const EXTRA_ORIGINS = [SITE_ORIGIN]
 
 // Free Life Audit code: CAT- + 6 chars. No 0/O/1/I/L so it can be read aloud
 // or typed from a screenshot without ambiguity.

@@ -13,7 +13,7 @@
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 const SITE_ORIGIN = 'https://thriveablfinal.vercel.app'
-const EXTRA_ORIGINS = [SITE_ORIGIN, 'http://127.0.0.1:5178', 'http://localhost:5178']
+const EXTRA_ORIGINS = [SITE_ORIGIN]
 const TIMEOUT_MS = 8000
 
 function corsHeaders(origin: string): Record<string, string> {
