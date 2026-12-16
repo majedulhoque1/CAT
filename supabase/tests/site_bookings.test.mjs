@@ -79,7 +79,14 @@ const book = async (svc, startsAt, email, extra = {}) => {
   } finally { await db.exec(`reset role`); }
 };
 
-const first = all[0];
+// Test bookings are picked by clock time, not by list position: each starts at least 90 min after the
+// one before (60-min session + 15-min buffer, rounded up to the 30-min grid), so they never overlap,
+// whatever weekday or hour the test runs. Picking all[0], all[3]... by position broke on some days.
+const GAP = 90 * 60;
+const spaced = [];
+for (const x of all) if (!spaced.length || Number(x.ep) - Number(spaced[spaced.length - 1].ep) >= GAP) spaced.push(x);
+ok(spaced.length >= 9, 'enough non-overlapping times for the test bookings', spaced.length);
+const first = spaced[0];
 let r = await book('career-clarity-session', first.s, 'One@Example.com');
 ok(r.status === 'ok' && /^TB-[A-Z0-9]{6}$/.test(r.booking_reference) && r.free === false, 'clarity booking ok', r);
 const row = (await q(`select email, intake, status, upper(blocked) - ends_at buf from site_bookings where booking_reference = $1`, [r.booking_reference]))[0];
@@ -104,11 +111,11 @@ r = await book('career-clarity-session', plus30, 'two@example.com');
 ok(r.status === 'slot_taken', 'overlapping start: slot_taken', r);
 r = await book('career-clarity-session', '2020-01-01T10:00:00Z', 'two@example.com');
 ok(r.status === 'slot_taken', 'past time rejected', r);
-const offGrid = new Date(Number(all[3].ep) * 1000 + 10 * 60000).toISOString();
+const offGrid = new Date(Number(spaced[1].ep) * 1000 + 10 * 60000).toISOString();
 r = await book('career-clarity-session', offGrid, 'two@example.com');
 ok(r.status === 'slot_taken', 'off-grid time rejected', r);
 
-const s2 = all[3].s, s3 = all[6].s, s4 = all[9].s, s5 = all[12].s, s6 = all[15].s, s7 = all[18].s;
+const [s2, s3, s4, s5, s6, s7] = spaced.slice(1, 7).map(x => x.s);
 ok((await book('career-clarity-session', s2, 'x@example.com', { adult: false })).status === 'minor', 'under-18 refused');
 ok((await book('career-clarity-session', s2, 'x@example.com', { consent: false })).field === 'consent', 'no consent refused');
 ok((await book('career-clarity-session', s2, 'not-an-email')).field === 'email', 'bad email refused');
@@ -152,7 +159,7 @@ r = await book('career-clarity-session', s5, 'rate@example.com'); ok(r.status ==
 r = await book('career-clarity-session', s6, 'rate@example.com'); ok(r.status === 'ok', 'rate 3');
 r = await book('career-clarity-session', s7, 'rate@example.com'); ok(r.status === 'rate_limited', '4th request in 24h rate-limited', r);
 r = await book('career-clarity-session', s7, 'Rate+again@example.com'); ok(r.status === 'rate_limited', '+tag alias counts as the same person', r);
-r = await book('career-clarity-session', all[21].s, 'r.a.t.e.x@gmail.com'); ok(r.status === 'ok', 'gmail person 1', r);
+r = await book('career-clarity-session', spaced[7].s, 'r.a.t.e.x@gmail.com'); ok(r.status === 'ok', 'gmail person 1', r);
 ok((await q(`select site_email_key('R.A.T.E.X+promo@googlemail.com') k`))[0].k === 'ratex@gmail.com', 'gmail dots and +tags fold to one key');
 ok((await book('career-clarity-session', s7, 'a@b.co?bcc=evil@x.com')).field === 'email', 'email with mailto query characters refused');
 ok((await book('career-clarity-session', s7, 'a<script>@b.co')).field === 'email', 'email with markup refused');
@@ -165,7 +172,9 @@ await q(`insert into site_bookings (booking_reference, service_slug, starts_at, 
   from generate_series(1, $1::int) g`, [20 - nBefore]);
 r = await book('career-clarity-session', s7, 'fresh@example.com');
 ok(r.status === 'busy', '20 requests in an hour: site-wide brake', r);
-await q(`delete from site_bookings where booking_reference like 'TB-F%'`);
+// Remove only the filler rows, by their exact made-up emails. Matching 'TB-F%' also deleted any real test
+// booking whose random reference happened to start with F (about 1 in 31 per booking): a random crash.
+await q(`delete from site_bookings where email ~ '^filler[0-9]+@example\\.com$'`);
 r = await book('career-clarity-session', s7, 'fresh@example.com');
 ok(r.status === 'ok', 'brake releases when the hour has fewer requests', r);
 
@@ -174,9 +183,9 @@ await q(`insert into site_bookings (booking_reference, service_slug, starts_at, 
   select 'TB-P' || lpad(g::text, 5, '0'), 'life-audit', now() + make_interval(days => 300 + g), now() + make_interval(days => 300 + g, mins => 60),
          tstzrange(now() + make_interval(days => 300 + g), now() + make_interval(days => 300 + g, mins => 75)), 'pending_approval', 'Filler', 'pend' || g || '@example.com', now() - interval '2 hours'
   from generate_series(1, 40) g`);
-r = await book('career-clarity-session', all[24].s, 'pendcap@example.com');
+r = await book('career-clarity-session', spaced[8].s, 'pendcap@example.com');
 ok(r.status === 'busy', '40 unreviewed future requests: busy', r);
-await q(`delete from site_bookings where booking_reference like 'TB-P%'`);
+await q(`delete from site_bookings where email ~ '^pend[0-9]+@example\\.com$'`);
 
 // ---- exclusion constraint as the last guard ----
 const ex = await throws(`insert into site_bookings (booking_reference, service_slug, starts_at, ends_at, blocked, full_name, email)
@@ -184,7 +193,13 @@ const ex = await throws(`insert into site_bookings (booking_reference, service_s
 ok(/site_bookings_no_overlap|conflicting key/.test(ex || ''), 'exclusion constraint blocks a direct overlapping insert', ex);
 
 // ---- exceptions + old app ----
-const fri = [...Array(14).keys()].map(i => addDays(today, i + 2)).find(d => new Date(d + 'T00:00:00Z').getUTCDay() === 5);
+// The extra Friday, the closed Saturday and the old app's Sunday come after the last test booking, so
+// they can never land on (and quietly change) a day the booking checks depend on.
+const dhakaDay = ep => new Date(Number(ep) * 1000 + 6 * 3600e3).toISOString().slice(0, 10);
+const weekday = d => new Date(d + 'T00:00:00Z').getUTCDay();
+const lastBooked = dhakaDay(spaced[8].ep);
+const fri = [...Array(7).keys()].map(i => addDays(lastBooked, i + 1)).find(d => weekday(d) === 5);
+ok(fri && addDays(fri, 2) <= addDays(today, 30), 'Friday/Saturday/Sunday for the exception checks fit inside the 30-day window', { lastBooked, fri });
 await q(`insert into site_availability_exceptions (starts_at, ends_at, kind, reason) values ((($1::date + time '09:00') at time zone 'Asia/Dhaka'), (($1::date + time '12:00') at time zone 'Asia/Dhaka'), 'extra', 'Friday special')`, [fri]);
 const friSlots = await slots('life-audit', fri, fri);
 ok(friSlots.length === 5, 'extra window opens Friday 09:00-12:00 (5 starts)', friSlots.length);
@@ -192,7 +207,7 @@ const unavailDay = addDays(fri, 1); // a Saturday, 10-13 normally
 const before = (await slots('life-audit', unavailDay, unavailDay)).length;
 await q(`insert into site_availability_exceptions (starts_at, ends_at, kind) values ((($1::date + time '00:00') at time zone 'Asia/Dhaka'), (($1::date + time '23:59') at time zone 'Asia/Dhaka'), 'unavailable')`, [unavailDay]);
 ok(before > 0 && (await slots('life-audit', unavailDay, unavailDay)).length === 0, 'unavailable exception closes the day', before);
-const sun = [...Array(14).keys()].map(i => addDays(today, i + 9)).find(d => new Date(d + 'T00:00:00Z').getUTCDay() === 0);
+const sun = addDays(fri, 2);
 const sunBefore = (await slots('life-audit', sun, sun)).map(x => x.s);
 await q(`insert into bookings (date, time, status) values ($1::date, '17:00', 'confirmed')`, [sun]);
 const sunAfter = (await slots('life-audit', sun, sun)).length;
@@ -214,10 +229,11 @@ ok(/permission denied/.test(em || ''), 'admin cannot edit contact details', em);
 const ev = await asUser(ADMIN, () => q(`select action, actor::text from site_booking_events where booking_id = $1 order by id`, [ref1.id]));
 ok(ev.length === 3 && ev[2].action === 'notes_edited' && ev[1].action === 'status:pending_approval->confirmed' && ev[1].actor === ADMIN, 'status change logged with the admin id', ev);
 
-const own = await asUser(ADMIN, () => q(`select starts_at::text s from admin_site_slots($1, $2::date, $3::date)`, [ref1.id, today, addDays(today, 40)]));
+const own = await asUser(ADMIN, () => q(`select starts_at::text s, extract(epoch from starts_at)::bigint ep from admin_site_slots($1, $2::date, $3::date)`, [ref1.id, today, addDays(today, 40)]));
 ok(own.some(x => x.s === first.s), 'admin reschedule slots include the booking\'s own time');
 ok((await asUser(USER, () => q(`select * from admin_site_slots($1, $2::date, $3::date)`, [ref1.id, today, addDays(today, 40)]))).length === 0, 'non-admin gets no reschedule slots');
-const target = own.find(x => x.s !== first.s).s;
+// Move it far enough that the old time is really free again (a time 30 or 60 min later would overlap it).
+const target = own.find(x => Math.abs(Number(x.ep) - Number(first.ep)) >= GAP).s;
 r = (await asUser(ADMIN, () => q(`select admin_reschedule_site_booking($1, $2::timestamptz) r`, [ref1.id, target])))[0].r;
 ok(r.status === 'ok', 'admin reschedules', r);
 ok((await q(`select starts_at::text s from site_bookings where id = $1`, [ref1.id]))[0].s === target, 'booking moved');
