@@ -3,7 +3,7 @@
 // a person clicks it once, after the first email failed. Uses the same email as the
 // automatic send (_shared/report-email.ts), including the live Life Audit code if any.
 //   POST {submissionId}  ->  {ok, status: 'sent'|'failed'|'skipped', code?}
-import { SITE_ORIGIN, deliver, emailConfigured, type Promo, type Report, type Scores } from '../_shared/report-email.ts'
+import { SITE_ORIGIN, deliver, emailConfigured, isLiveCode, type Promo, type Report, type Scores } from '../_shared/report-email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -56,8 +56,7 @@ async function promoFor(row: Row): Promise<Promo | null> {
   if (row.is_adult === false) return { state: 'under_18' }
   const c = await one(`promo_codes?select=code,status,expires_at&issued_to=eq.${encodeURIComponent(row.gmail)}&limit=1`)
   if (!c) return null
-  const live = c.status === 'unused' && new Date(c.expires_at).getTime() > Date.now()
-  return live ? { state: 'existing', code: c.code, expiresAt: c.expires_at } : { state: 'used' }
+  return isLiveCode(c.status, c.expires_at) ? { state: 'existing', code: c.code, expiresAt: c.expires_at } : { state: 'used' }
 }
 
 Deno.serve(async (req) => {

@@ -44,7 +44,7 @@ export type Scores = {
 
 // Server-side only: carries the code so the email can include it.
 export type Promo =
-  | { state: 'new' | 'existing'; code: string; expiresAt: string }
+  | { state: 'new' | 'existing'; code: string; expiresAt: string | null }
   | { state: 'used' }
   | { state: 'under_18' }
 
@@ -120,8 +120,13 @@ export async function sentRecently(email: string, now = Date.now()): Promise<boo
   }
 }
 
+/** A code still works: not used, and either no end date (codes never expire since 0027) or one in the future. */
+export function isLiveCode(status: string, expiresAt: string | null | undefined): boolean {
+  return status === 'unused' && (expiresAt == null || new Date(expiresAt).getTime() > Date.now())
+}
+
 /** The live code, if the email may carry one. */
-export function liveCode(p: Promo | null | undefined): { code: string; expiresAt: string } | null {
+export function liveCode(p: Promo | null | undefined): { code: string; expiresAt: string | null } | null {
   return p && (p.state === 'new' || p.state === 'existing') ? { code: p.code, expiresAt: p.expiresAt } : null
 }
 
@@ -225,7 +230,7 @@ function siteEmailBookingBlock(ctx: DeliveryContext): string {
   return `<div style="margin:24px 0;padding:16px 18px;border:1px solid #0A0A0A;">
       <p style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#767676;margin:0 0 6px;">Your free Life Audit</p>
       <p style="font-family:monospace;font-size:22px;letter-spacing:2px;margin:0 0 8px;">${escapeHtml(live.code)}</p>
-      <p style="font-size:13px;line-height:1.6;margin:0 0 14px;">It works once, only with this email address, until ${escapeHtml(untilText(live.expiresAt))}. The button below opens booking with the code already filled in.</p>
+      <p style="font-size:13px;line-height:1.6;margin:0 0 14px;">It works once, only with this email address, ${live.expiresAt ? `until ${escapeHtml(untilText(live.expiresAt))}` : 'and it doesn&rsquo;t expire. If you cancel before your session, it works again'}. The button below opens booking with the code already filled in.</p>
       <a href="${url}" style="${BTN_DARK}">Book your free Life Audit</a>
     </div>`
 }

@@ -1,6 +1,6 @@
 // Tests the report email for site results (no network).
 // Run: cd supabase/functions && npx deno test -A _shared/report-email.deno.test.ts
-import { buildReportEmailHtml, emailSubject, liveCode, siteBookingUrl, untilText, type DeliveryContext } from './report-email.ts'
+import { buildReportEmailHtml, emailSubject, isLiveCode, liveCode, siteBookingUrl, untilText, type DeliveryContext } from './report-email.ts'
 
 function eq(a: unknown, b: unknown, msg: string) {
   if (a !== b) throw new Error(`${msg}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`)
@@ -55,6 +55,20 @@ Deno.test('site email with a code: code, one-tap link, footer, escaping', () => 
   lacks(html, 'thriveABL', 'site brand spelling')
   lacks(html, 'career identity', 'no identity-label wording on the site')
   eq(emailSubject(withCode), 'Your career test results and free Life Audit code', 'subject with code')
+})
+
+Deno.test('codes never expire (0027): no end date = live, and the email says so', () => {
+  eq(isLiveCode('unused', null), true, 'no end date is live')
+  eq(isLiveCode('unused', undefined), true, 'missing end date is live')
+  eq(isLiveCode('unused', new Date(Date.now() + 60000).toISOString()), true, 'future date is live')
+  eq(isLiveCode('unused', new Date(Date.now() - 60000).toISOString()), false, 'past date is not live')
+  eq(isLiveCode('redeemed', null), false, 'a used code is not live')
+  const forever: DeliveryContext = { ...base, promo: { state: 'new', code: 'CAT-NEVER2', expiresAt: null } }
+  const html = buildReportEmailHtml(forever, false)
+  has(html, 'CAT-NEVER2', 'code shown')
+  has(html, 'it doesn&rsquo;t expire. If you cancel before your session, it works again', 'no-expiry wording')
+  lacks(html, 'Bangladesh time', 'no end date printed')
+  eq(siteBookingUrl(forever.promo), 'https://thriveablfinal.vercel.app/book?service=life-audit&code=CAT-NEVER2', 'pre-filled link')
 })
 
 Deno.test('site email without a code: plain booking link, no code block', () => {

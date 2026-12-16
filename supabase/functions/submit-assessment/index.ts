@@ -24,6 +24,7 @@ import {
   pct,
 } from '../_shared/assessment-core.js'
 import {
+  isLiveCode,
   SITE_ORIGIN, deliver, emailConfigured, sentRecently,
   type Report, type Scores, type Promo,
 } from '../_shared/report-email.ts'
@@ -45,7 +46,7 @@ const EXTRA_ORIGINS = [SITE_ORIGIN, 'http://127.0.0.1:5178', 'http://localhost:5
 // Free Life Audit code: CAT- + 6 chars. No 0/O/1/I/L so it can be read aloud
 // or typed from a screenshot without ambiguity.
 const PROMO_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
-const PROMO_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days (Majedul, 2026-12-15)
+// Codes never expire (Majedul, 2026-12-16; CAT 0027): new codes are stored with no end date.
 
 // Words the site's voice never uses. A model reply containing one is discarded
 // and the deterministic fallback is used instead.
@@ -73,8 +74,8 @@ type SubmitBody = {
 //             later never reveals their code (Majedul, 2026-12-15).
 //   emailed = this email already had a live code: it is in their inbox, not shown here.
 type PublicPromo =
-  | { state: 'issued'; code: string; expiresAt: string }
-  | { state: 'emailed'; expiresAt: string }
+  | { state: 'issued'; code: string; expiresAt: string | null }
+  | { state: 'emailed'; expiresAt: string | null }
   | { state: 'used' }
   | { state: 'under_18' }
 
@@ -307,7 +308,7 @@ async function pgErrorCode(res: Response): Promise<string> {
   }
 }
 
-type PromoRow = { code: string; status: string; expires_at: string }
+type PromoRow = { code: string; status: string; expires_at: string | null }
 
 async function readPromoByEmail(email: string): Promise<PromoRow | null> {
   const res = await sbFetch(
@@ -320,8 +321,7 @@ async function readPromoByEmail(email: string): Promise<PromoRow | null> {
 }
 
 function promoFromRow(row: PromoRow): Promo {
-  const live = row.status === 'unused' && new Date(row.expires_at).getTime() > Date.now()
-  return live ? { state: 'existing', code: row.code, expiresAt: row.expires_at } : { state: 'used' }
+  return isLiveCode(row.status, row.expires_at) ? { state: 'existing', code: row.code, expiresAt: row.expires_at } : { state: 'used' }
 }
 
 // One code per email, ever. issued_to is UNIQUE in the database, so two
@@ -336,7 +336,6 @@ async function resolvePromo(email: string, submissionId: string, isAdult: boolea
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = randomPromoCode()
-      const expiresAt = new Date(Date.now() + PROMO_TTL_MS).toISOString()
       // on_conflict=issued_to + ignore-duplicates: a lost email race returns an
       // empty array (re-read below); a code collision surfaces as 409/23505 (retry).
       const res = await sbFetch('/promo_codes?on_conflict=issued_to', {
@@ -349,7 +348,6 @@ async function resolvePromo(email: string, submissionId: string, isAdult: boolea
           submission_id: submissionId,
           issued_to: email,
           status: 'unused',
-          expires_at: expiresAt,
         }),
       })
       if (res.ok) {
