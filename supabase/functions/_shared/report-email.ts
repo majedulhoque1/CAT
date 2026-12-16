@@ -13,7 +13,7 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
 
 // The final THRIVEabl marketing site: the links handed out for site results.
-export const SITE_ORIGIN = 'https://thriveablfinal.vercel.app'
+export const SITE_ORIGIN = 'https://www.thriveabl.com'
 
 // One report email per address per day at most (Majedul, 2026-12-15): anyone
 // can type a stranger's email into the test, so repeats must not flood them.

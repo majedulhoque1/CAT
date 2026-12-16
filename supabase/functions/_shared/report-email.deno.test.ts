@@ -22,17 +22,17 @@ const base: DeliveryContext = {
   },
   scores: { bf: {}, ri: {}, wv: {}, mv: {}, hollandCode: 'RIA', topValues: [], topMotivators: [] },
   name: 'Rina <script>', email: 'rina@example.com',
-  reportUrl: 'https://thriveablfinal.vercel.app/cat?r=tok123', bookingUrl: 'https://thriveablfinal.vercel.app/book',
+  reportUrl: 'https://www.thriveabl.com/cat?r=tok123', bookingUrl: 'https://www.thriveabl.com/book',
   site: true,
 }
 const withCode: DeliveryContext = { ...base, promo: { state: 'new', code: 'CAT-ABC234', expiresAt: '2026-12-22T09:00:00Z' } }
 
 Deno.test('booking link carries the live code, and only a live code', () => {
-  eq(siteBookingUrl(withCode.promo), 'https://thriveablfinal.vercel.app/book?service=life-audit&code=CAT-ABC234', 'new code')
-  eq(siteBookingUrl({ state: 'existing', code: 'CAT-XY2345', expiresAt: '2026-12-22T09:00:00Z' }), 'https://thriveablfinal.vercel.app/book?service=life-audit&code=CAT-XY2345', 'existing code')
-  eq(siteBookingUrl({ state: 'used' }), 'https://thriveablfinal.vercel.app/book', 'used')
-  eq(siteBookingUrl({ state: 'under_18' }), 'https://thriveablfinal.vercel.app/book', 'under 18')
-  eq(siteBookingUrl(null), 'https://thriveablfinal.vercel.app/book', 'no promo')
+  eq(siteBookingUrl(withCode.promo), 'https://www.thriveabl.com/book?service=life-audit&code=CAT-ABC234', 'new code')
+  eq(siteBookingUrl({ state: 'existing', code: 'CAT-XY2345', expiresAt: '2026-12-22T09:00:00Z' }), 'https://www.thriveabl.com/book?service=life-audit&code=CAT-XY2345', 'existing code')
+  eq(siteBookingUrl({ state: 'used' }), 'https://www.thriveabl.com/book', 'used')
+  eq(siteBookingUrl({ state: 'under_18' }), 'https://www.thriveabl.com/book', 'under 18')
+  eq(siteBookingUrl(null), 'https://www.thriveabl.com/book', 'no promo')
   eq(liveCode({ state: 'used' }), null, 'used is not live')
 })
 
@@ -44,10 +44,10 @@ Deno.test('expiry reads in Bangladesh time', () => {
 Deno.test('site email with a code: code, one-tap link, footer, escaping', () => {
   const html = buildReportEmailHtml(withCode, false)
   has(html, 'CAT-ABC234', 'code shown')
-  has(html, 'href="https://thriveablfinal.vercel.app/book?service=life-audit&amp;code=CAT-ABC234"', 'pre-filled booking link')
+  has(html, 'href="https://www.thriveabl.com/book?service=life-audit&amp;code=CAT-ABC234"', 'pre-filled booking link')
   has(html, 'Book your free Life Audit', 'button text')
   has(html, '3:00 pm on Tuesday 22 December 2026', 'expiry')
-  has(html, 'href="https://thriveablfinal.vercel.app/cat?r=tok123"', 'report link')
+  has(html, 'href="https://www.thriveabl.com/cat?r=tok123"', 'report link')
   has(html, 'doesn&rsquo;t receive replies', 'no-reply footer')
   has(html, 'ignore this email', 'stranger line')
   has(html, 'Rina &lt;script&gt;', 'name escaped')
@@ -68,13 +68,13 @@ Deno.test('codes never expire (0027): no end date = live, and the email says so'
   has(html, 'CAT-NEVER2', 'code shown')
   has(html, 'it doesn&rsquo;t expire. If you cancel before your session, it works again', 'no-expiry wording')
   lacks(html, 'Bangladesh time', 'no end date printed')
-  eq(siteBookingUrl(forever.promo), 'https://thriveablfinal.vercel.app/book?service=life-audit&code=CAT-NEVER2', 'pre-filled link')
+  eq(siteBookingUrl(forever.promo), 'https://www.thriveabl.com/book?service=life-audit&code=CAT-NEVER2', 'pre-filled link')
 })
 
 Deno.test('site email without a code: plain booking link, no code block', () => {
   const html = buildReportEmailHtml({ ...base, promo: { state: 'used' } }, false)
   lacks(html, 'CAT-', 'no code')
-  has(html, 'href="https://thriveablfinal.vercel.app/book"', 'plain booking link')
+  has(html, 'href="https://www.thriveabl.com/book"', 'plain booking link')
   has(html, 'See booking options', 'button text')
   eq(emailSubject({ ...base, promo: { state: 'used' } }), 'Your career assessment results', 'subject without code')
 })
