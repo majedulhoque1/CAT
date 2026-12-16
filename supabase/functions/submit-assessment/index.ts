@@ -28,6 +28,7 @@ import {
   SITE_ORIGIN, deliver, emailConfigured, sentRecently,
   type Report, type Scores, type Promo,
 } from '../_shared/report-email.ts'
+import { verifyTurnstile } from '../_shared/turnstile.ts'
 
 // The label tables are typed with fixed keys; the prompts look them up by the
 // string keys of a scores object, so give them a string-keyed view.
@@ -382,23 +383,6 @@ async function resolvePromo(email: string, submissionId: string, isAdult: boolea
 // Abuse gates
 // ============================================================
 
-async function verifyTurnstile(token: string | undefined, ip: string): Promise<boolean> {
-  const secret = Deno.env.get('TURNSTILE_SECRET')
-  if (!secret) return true // not configured -> skipped (dev / until enabled)
-  if (!token) return false
-  try {
-    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ secret, response: token, remoteip: ip }),
-    })
-    const data = await res.json()
-    return !!data.success
-  } catch {
-    return true // fail OPEN — a real lead beats a blocked one on a network hiccup
-  }
-}
-
 // ============================================================
 // OpenRouter — never throws; null means "use the fallback"
 // ============================================================
@@ -612,7 +596,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const ip = clientIp(req)
   const ipHash = await hashIp(ip, Deno.env.get('IP_HASH_SALT') ?? '')
 
-  if (!(await verifyTurnstile(body.turnstileToken, ip))) {
+  if (!(await verifyTurnstile(body.turnstileToken, ip, { secret: Deno.env.get('TURNSTILE_SECRET'), hostnames: Deno.env.get('TURNSTILE_HOSTNAMES') }))) {
     return json({ ok: false, code: 'captcha_failed' }, 403, origin)
   }
 
